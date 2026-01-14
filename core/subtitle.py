@@ -371,6 +371,93 @@ class SubtitleOptimizer:
         
         return intersection / union
     
+    def truncate_long_subtitles_only(self, segments: List[SubtitleItem], 
+                                     language: str = None) -> List[SubtitleItem]:
+        """
+        只截取过长的字幕，不做其他优化
+        
+        Args:
+            segments: 原始字幕片段列表
+            language: 语言代码（如 'zh', 'ja', 'ko', 'en' 等），用于确定截断长度
+        
+        Returns:
+            截断后的字幕列表（保持原始时间戳）
+        """
+        if not segments:
+            return []
+        
+        # 首先按开始时间排序，确保时间轴顺序正确
+        segments = sorted(segments, key=lambda x: (x.start, x.end))
+        
+        # 根据语言类型截断过长字幕
+        # 中文、日文、韩文：>100字符截断为100字符
+        # 其他语言：>300字符截断为300字符
+        cjk_languages = ['zh', 'ja', 'ko', 'zh-cn', 'zh-tw', 'zh-hans', 'zh-hant', 'japanese', 'chinese', 'korean']
+        is_cjk = False
+        detected_language = "未知"
+        
+        if language:
+            language_lower = language.lower()
+            is_cjk = any(lang in language_lower for lang in cjk_languages)
+            detected_language = language
+        
+        max_length = 100 if is_cjk else 300
+        lang_desc = "中文/日文/韩文" if is_cjk else "其他语言"
+        
+        self.logger.info(f"字幕长度限制: {lang_desc}，最大长度={max_length}字符（检测语言: {detected_language}）")
+        
+        truncated_count = 0
+        truncated_examples = []
+        
+        result = []
+        for seg in segments:
+            # 创建副本，避免修改原始数据
+            new_seg = SubtitleItem(
+                index=seg.index,
+                start=seg.start,
+                end=seg.end,
+                text=seg.text
+            )
+            
+            text = seg.text.strip()
+            original_length = len(text)
+            if original_length > max_length:
+                original_text = text
+                
+                # 对于CJK语言，使用安全截断方法确保不会破坏多字节字符
+                if is_cjk:
+                    new_seg.text = self._safe_truncate_cjk(text, max_length)
+                else:
+                    # 其他语言直接截断
+                    new_seg.text = text[:max_length]
+                
+                truncated_count += 1
+                
+                # 记录前5个截断示例
+                if len(truncated_examples) < 5:
+                    truncated_examples.append({
+                        'index': seg.index,
+                        'original_length': original_length,
+                        'truncated_length': len(new_seg.text),
+                        'truncated_text': new_seg.text,
+                        'original_preview': original_text[:50] + ('...' if len(original_text) > 50 else '')
+                    })
+            
+            result.append(new_seg)
+        
+        if truncated_count > 0:
+            self.logger.info(f"截断 {truncated_count} 条长度超过{max_length}字符的字幕（{lang_desc}）")
+            if truncated_examples:
+                self.logger.info("截断示例（前5条）:")
+                for ex in truncated_examples:
+                    self.logger.info(
+                        f"  [{ex['index']}] 长度 {ex['original_length']} -> {ex['truncated_length']}: "
+                        f"'{ex['original_preview']}' -> '{ex['truncated_text'][:50]}{'...' if len(ex['truncated_text']) > 50 else ''}'"
+                    )
+            print(f"截断 {truncated_count} 条长度超过{max_length}字符的字幕（{lang_desc}）")
+        
+        return result
+    
     def optimize_segments(self, segments: List[SubtitleItem], 
                          total_duration: float, language: str = None) -> List[SubtitleItem]:
         """

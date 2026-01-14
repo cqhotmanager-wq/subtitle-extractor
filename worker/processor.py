@@ -120,10 +120,10 @@ class SubtitleProcessorWorker(QThread):
             else:
                 raise RuntimeError("未识别到任何语音内容")
             
-            # 步骤5：时间轴优化
+            # 步骤5：字幕截取（只截取过长的字幕）
             self.step_changed.emit("optimizing")
-            self.progress_updated.emit("正在优化时间轴...", 80)
-            optimized_segments = self._optimize_subtitles(segments)
+            self.progress_updated.emit("正在处理字幕...", 80)
+            optimized_segments = self._truncate_long_subtitles(segments)
             
             # 步骤6：输出字幕
             self.step_changed.emit("writing")
@@ -322,48 +322,25 @@ class SubtitleProcessorWorker(QThread):
         
         return subtitle_items
     
-    def _optimize_subtitles(self, segments: List[SubtitleItem]) -> List[SubtitleItem]:
-        """优化字幕时间轴"""
-        # 获取视频时长
-        extractor = AudioExtractor()
-        video_info = extractor.get_video_info(self.config["video_path"])
-        total_duration = video_info.get("duration", 0)
-        
-        # 在过滤前保存原始字幕到临时文件
-        if segments:
-            video_path = self.config.get("video_path", "")
-            if video_path:
-                video_dir = os.path.dirname(video_path)
-                video_name = os.path.splitext(os.path.basename(video_path))[0]
-                temp_srt_path = os.path.join(video_dir, f"{video_name}_原始字幕_过滤前.srt")
-                try:
-                    # 确保索引正确
-                    for i, seg in enumerate(segments):
-                        seg.index = i + 1
-                    SubtitleWriter.write_srt(segments, temp_srt_path)
-                    print(f"✓ 原始字幕已保存到临时文件: {temp_srt_path} (共 {len(segments)} 条)")
-                    self.progress_updated.emit(f"原始字幕已保存: {temp_srt_path}", 0)
-                except Exception as e:
-                    print(f"警告: 保存原始字幕失败: {e}")
-        
-        # 广播级参数（Whisper模式使用更严格的参数）
-        optimizer = SubtitleOptimizer(
-            min_duration=self.config.get("min_duration", 0.8),  # 广播级≥0.8秒
-            max_duration=self.config.get("max_duration", 6.0),   # 广播级≤6秒
-            padding_start=0.15,  # 广播级约±0.15秒
-            padding_end=0.15,
-            merge_threshold=0.1  # 相邻字幕最小间隔≥0.1秒
-        )
-        
-        # 合并碎句
-        segments = optimizer.merge_sentences(segments)
-        
+    def _truncate_long_subtitles(self, segments: List[SubtitleItem]) -> List[SubtitleItem]:
+        """只截取过长的字幕，不做其他优化"""
         # 获取语言信息用于字幕截断
         language = self.config.get("language")
         
-        # 优化时间轴
-        optimized = optimizer.optimize_segments(segments, total_duration, language=language)
-        return optimized
+        # 创建优化器（只用于截断功能）
+        optimizer = SubtitleOptimizer()
+        
+        # 只截取过长的字幕，不做其他优化
+        truncated = optimizer.truncate_long_subtitles_only(segments, language=language)
+        
+        # 确保按时间排序
+        truncated = sorted(truncated, key=lambda x: (x.start, x.end))
+        
+        # 重新分配索引
+        for i, seg in enumerate(truncated):
+            seg.index = i + 1
+        
+        return truncated
     
     def _write_subtitles(self, segments: List[SubtitleItem]) -> str:
         """写入字幕文件"""
