@@ -50,6 +50,7 @@ class SubtitleEditor(QDialog):
         self.table.setHorizontalHeaderLabels(["序号", "开始时间", "结束时间", "字幕文本"])
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)  # 支持多选
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.SelectedClicked)
         self.table.setAlternatingRowColors(True)
         layout.addWidget(self.table)
@@ -132,49 +133,121 @@ class SubtitleEditor(QDialog):
         return 0.0
     
     def add_row(self):
-        """添加新行"""
-        row = self.table.rowCount()
-        self.table.insertRow(row)
+        """添加新行（在选中行前面或后面）"""
+        # 获取选中的行
+        selected_rows = set()
+        for item in self.table.selectedItems():
+            selected_rows.add(item.row())
+        
+        # 检查是否只选中了一行
+        if len(selected_rows) == 0:
+            # 没有选中行，在末尾添加
+            insert_row = self.table.rowCount()
+            position = "后面"
+        elif len(selected_rows) > 1:
+            # 选中了多行，提示只能选中一行
+            QMessageBox.warning(self, "提示", "添加字幕时只能选中一行，请先取消其他选择")
+            return
+        else:
+            # 只选中了一行，弹出对话框选择在前面还是后面
+            current_row = list(selected_rows)[0]
+            msg_box = QMessageBox(self)
+            msg_box.setWindowTitle("选择位置")
+            msg_box.setText(f"要在第 {current_row + 1} 行的前面还是后面添加？")
+            btn_before = msg_box.addButton("前面", QMessageBox.YesRole)
+            btn_after = msg_box.addButton("后面", QMessageBox.NoRole)
+            btn_cancel = msg_box.addButton("取消", QMessageBox.RejectRole)
+            msg_box.setDefaultButton(btn_before)
+            
+            reply = msg_box.exec()
+            
+            if msg_box.clickedButton() == btn_cancel:
+                return
+            elif msg_box.clickedButton() == btn_before:
+                # 在前面添加
+                insert_row = current_row
+                position = "前面"
+            elif msg_box.clickedButton() == btn_after:
+                # 在后面添加
+                insert_row = current_row + 1
+                position = "后面"
+            else:
+                return
+        
+        self.table.insertRow(insert_row)
         
         # 计算新行的默认时间
-        if row > 0:
-            prev_end = self._parse_time(self.table.item(row - 1, 2).text())
-            start_time = prev_end + 0.5
-            end_time = start_time + 2.0
+        if insert_row > 0:
+            prev_end_item = self.table.item(insert_row - 1, 2)
+            if prev_end_item:
+                prev_end = self._parse_time(prev_end_item.text())
+                start_time = prev_end + 0.5
+                end_time = start_time + 2.0
+            else:
+                start_time = 0.0
+                end_time = 2.0
         else:
             start_time = 0.0
             end_time = 2.0
         
         # 序号
-        index_item = QTableWidgetItem(str(row + 1))
+        index_item = QTableWidgetItem(str(insert_row + 1))
         index_item.setFlags(index_item.flags() & ~Qt.ItemIsEditable)
-        self.table.setItem(row, 0, index_item)
+        self.table.setItem(insert_row, 0, index_item)
         
         # 开始时间
         start_item = QTableWidgetItem(self._format_time(start_time))
-        self.table.setItem(row, 1, start_item)
+        self.table.setItem(insert_row, 1, start_item)
         
         # 结束时间
         end_item = QTableWidgetItem(self._format_time(end_time))
-        self.table.setItem(row, 2, end_item)
+        self.table.setItem(insert_row, 2, end_item)
         
         # 字幕文本
         text_item = QTableWidgetItem("")
-        self.table.setItem(row, 3, text_item)
+        self.table.setItem(insert_row, 3, text_item)
+        
+        # 重新编号
+        for i in range(self.table.rowCount()):
+            self.table.item(i, 0).setText(str(i + 1))
+        
+        # 选中新添加的行
+        self.table.selectRow(insert_row)
     
     def delete_row(self):
-        """删除选中行"""
-        current_row = self.table.currentRow()
-        if current_row >= 0:
-            reply = QMessageBox.question(
-                self, "确认删除", "确定要删除这一行吗？",
-                QMessageBox.Yes | QMessageBox.No
-            )
-            if reply == QMessageBox.Yes:
-                self.table.removeRow(current_row)
-                # 重新编号
-                for i in range(self.table.rowCount()):
-                    self.table.item(i, 0).setText(str(i + 1))
+        """删除选中行（支持多选）"""
+        # 获取所有选中的行（按行号倒序排列，避免删除时索引变化）
+        selected_rows = set()
+        for item in self.table.selectedItems():
+            selected_rows.add(item.row())
+        
+        if not selected_rows:
+            QMessageBox.warning(self, "提示", "请先选择要删除的行")
+            return
+        
+        # 按行号倒序排列，从后往前删除，避免索引变化
+        sorted_rows = sorted(selected_rows, reverse=True)
+        count = len(sorted_rows)
+        
+        # 确认删除
+        if count == 1:
+            message = f"确定要删除第 {sorted_rows[0] + 1} 行吗？"
+        else:
+            message = f"确定要删除选中的 {count} 行吗？"
+        
+        reply = QMessageBox.question(
+            self, "确认删除", message,
+            QMessageBox.Yes | QMessageBox.No
+        )
+        
+        if reply == QMessageBox.Yes:
+            # 从后往前删除，避免索引变化
+            for row in sorted_rows:
+                self.table.removeRow(row)
+            
+            # 重新编号
+            for i in range(self.table.rowCount()):
+                self.table.item(i, 0).setText(str(i + 1))
     
     def get_subtitles(self) -> List[SubtitleItem]:
         """从表格获取字幕列表"""

@@ -548,6 +548,7 @@ class MainWindow(QMainWindow):
         self.original_subtitle_table.setHorizontalHeaderLabels(["序号", "开始时间", "结束时间", "字幕文本"])
         self.original_subtitle_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
         self.original_subtitle_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.original_subtitle_table.setSelectionMode(QAbstractItemView.ExtendedSelection)  # 支持多选
         self.original_subtitle_table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.SelectedClicked)
         self.original_subtitle_table.setAlternatingRowColors(True)
         self.original_subtitle_table.itemChanged.connect(self.on_original_table_changed)
@@ -579,6 +580,7 @@ class MainWindow(QMainWindow):
         self.translated_subtitle_table.setHorizontalHeaderLabels(["序号", "开始时间", "结束时间", "字幕文本"])
         self.translated_subtitle_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
         self.translated_subtitle_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.translated_subtitle_table.setSelectionMode(QAbstractItemView.ExtendedSelection)  # 支持多选
         self.translated_subtitle_table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.SelectedClicked)
         self.translated_subtitle_table.setAlternatingRowColors(True)
         self.translated_subtitle_table.itemChanged.connect(self.on_translated_table_changed)
@@ -872,19 +874,49 @@ class MainWindow(QMainWindow):
         self.current_subtitles = self._get_subtitles_from_table(self.original_subtitle_table)
     
     def add_original_row(self):
-        """在原始字幕表格中添加新行（在选中行后面插入，如果没有选中则在末尾添加）"""
+        """在原始字幕表格中添加新行（在选中行前面或后面插入）"""
         # 临时阻止信号，避免触发更新
         self._block_item_changed_signal()
         
-        # 获取当前选中的行
-        current_row = self.original_subtitle_table.currentRow()
+        # 获取选中的行
+        selected_rows = set()
+        for item in self.original_subtitle_table.selectedItems():
+            selected_rows.add(item.row())
         
-        # 如果没有选中行，则在末尾添加
-        if current_row < 0:
+        # 检查是否只选中了一行
+        if len(selected_rows) == 0:
+            # 没有选中行，在末尾添加
             insert_row = self.original_subtitle_table.rowCount()
+        elif len(selected_rows) > 1:
+            # 选中了多行，提示只能选中一行
+            self._unblock_item_changed_signal()
+            QMessageBox.warning(self, "提示", "添加字幕时只能选中一行，请先取消其他选择")
+            return
         else:
-            # 在选中行后面插入
-            insert_row = current_row + 1
+            # 只选中了一行，弹出对话框选择在前面还是后面
+            current_row = list(selected_rows)[0]
+            msg_box = QMessageBox(self)
+            msg_box.setWindowTitle("选择位置")
+            msg_box.setText(f"要在第 {current_row + 1} 行的前面还是后面添加？")
+            btn_before = msg_box.addButton("前面", QMessageBox.YesRole)
+            btn_after = msg_box.addButton("后面", QMessageBox.NoRole)
+            btn_cancel = msg_box.addButton("取消", QMessageBox.RejectRole)
+            msg_box.setDefaultButton(btn_before)
+            
+            reply = msg_box.exec()
+            
+            if msg_box.clickedButton() == btn_cancel:
+                self._unblock_item_changed_signal()
+                return
+            elif msg_box.clickedButton() == btn_before:
+                # 在前面添加
+                insert_row = current_row
+            elif msg_box.clickedButton() == btn_after:
+                # 在后面添加
+                insert_row = current_row + 1
+            else:
+                self._unblock_item_changed_signal()
+                return
         
         self.original_subtitle_table.insertRow(insert_row)
         
@@ -933,14 +965,28 @@ class MainWindow(QMainWindow):
         self.current_subtitles = self._get_subtitles_from_table(self.original_subtitle_table)
     
     def delete_original_row(self):
-        """删除原始字幕表格中选中的行"""
-        current_row = self.original_subtitle_table.currentRow()
-        if current_row < 0:
+        """删除原始字幕表格中选中的行（支持多选）"""
+        # 获取所有选中的行（按行号倒序排列，避免删除时索引变化）
+        selected_rows = set()
+        for item in self.original_subtitle_table.selectedItems():
+            selected_rows.add(item.row())
+        
+        if not selected_rows:
             QMessageBox.warning(self, "提示", "请先选择要删除的行")
             return
         
+        # 按行号倒序排列，从后往前删除，避免索引变化
+        sorted_rows = sorted(selected_rows, reverse=True)
+        count = len(sorted_rows)
+        
+        # 确认删除
+        if count == 1:
+            message = f"确定要删除第 {sorted_rows[0] + 1} 行吗？"
+        else:
+            message = f"确定要删除选中的 {count} 行吗？"
+        
         reply = QMessageBox.question(
-            self, "确认删除", "确定要删除这一行吗？",
+            self, "确认删除", message,
             QMessageBox.Yes | QMessageBox.No
         )
         
@@ -948,7 +994,9 @@ class MainWindow(QMainWindow):
             # 临时阻止信号
             self._block_item_changed_signal()
             
-            self.original_subtitle_table.removeRow(current_row)
+            # 从后往前删除，避免索引变化
+            for row in sorted_rows:
+                self.original_subtitle_table.removeRow(row)
             
             # 更新序号
             self._update_original_subtitle_indices()
