@@ -286,7 +286,7 @@ class MainWindow(QMainWindow):
         model_row1 = QHBoxLayout()
         model_row1.addWidget(QLabel("模型大小:"))
         self.model_combo = QComboBox()
-        self.model_combo.addItems(["tiny", "base", "small", "medium", "large-v2", "large-v3"])
+        self.model_combo.addItems(["tiny", "base", "small", "medium", "large", "large-v2", "large-v3", "large-v3-turbo"])
         self.model_combo.setCurrentText("large-v2")
         model_row1.addWidget(self.model_combo)
         model_row1.addStretch()
@@ -553,6 +553,19 @@ class MainWindow(QMainWindow):
         self.original_subtitle_table.itemChanged.connect(self.on_original_table_changed)
         left_layout.addWidget(self.original_subtitle_table)
         
+        # 左侧表格操作按钮
+        left_btn_layout = QHBoxLayout()
+        self.add_original_row_btn = QPushButton("添加行")
+        self.add_original_row_btn.clicked.connect(self.add_original_row)
+        left_btn_layout.addWidget(self.add_original_row_btn)
+        
+        self.delete_original_row_btn = QPushButton("删除行")
+        self.delete_original_row_btn.clicked.connect(self.delete_original_row)
+        left_btn_layout.addWidget(self.delete_original_row_btn)
+        
+        left_btn_layout.addStretch()
+        left_layout.addLayout(left_btn_layout)
+        
         splitter.addWidget(left_widget)
         
         # 右侧：翻译后的字幕表格
@@ -782,8 +795,8 @@ class MainWindow(QMainWindow):
         table.setRowCount(len(subtitles))
         
         for i, item in enumerate(subtitles):
-            # 序号
-            index_item = QTableWidgetItem(str(item.index))
+            # 序号（从1开始连续编号）
+            index_item = QTableWidgetItem(str(i + 1))
             index_item.setFlags(index_item.flags() & ~Qt.ItemIsEditable)
             table.setItem(i, 0, index_item)
             
@@ -834,8 +847,9 @@ class MainWindow(QMainWindow):
                 end_item = table.item(i, 2)
                 text_item = table.item(i, 3)
                 
-                if index_item and start_item and end_item and text_item:
-                    index = int(index_item.text())
+                if start_item and end_item and text_item:
+                    # 使用行号+1作为序号，确保连续编号
+                    index = i + 1
                     start = self._parse_time(start_item.text())
                     end = self._parse_time(end_item.text())
                     text = text_item.text()
@@ -856,6 +870,120 @@ class MainWindow(QMainWindow):
         """原始字幕表格内容改变时的回调"""
         # 更新当前字幕列表
         self.current_subtitles = self._get_subtitles_from_table(self.original_subtitle_table)
+    
+    def add_original_row(self):
+        """在原始字幕表格中添加新行（在选中行后面插入，如果没有选中则在末尾添加）"""
+        # 临时阻止信号，避免触发更新
+        self._block_item_changed_signal()
+        
+        # 获取当前选中的行
+        current_row = self.original_subtitle_table.currentRow()
+        
+        # 如果没有选中行，则在末尾添加
+        if current_row < 0:
+            insert_row = self.original_subtitle_table.rowCount()
+        else:
+            # 在选中行后面插入
+            insert_row = current_row + 1
+        
+        self.original_subtitle_table.insertRow(insert_row)
+        
+        # 计算新行的默认时间
+        if insert_row > 0:
+            # 使用前一行（插入位置的前一行）的结束时间
+            prev_end_item = self.original_subtitle_table.item(insert_row - 1, 2)
+            if prev_end_item:
+                prev_end = self._parse_time(prev_end_item.text())
+                start_time = prev_end + 0.5
+                end_time = start_time + 2.0
+            else:
+                start_time = 0.0
+                end_time = 2.0
+        else:
+            start_time = 0.0
+            end_time = 2.0
+        
+        # 序号（自动编号）
+        index_item = QTableWidgetItem(str(insert_row + 1))
+        index_item.setFlags(index_item.flags() & ~Qt.ItemIsEditable)
+        self.original_subtitle_table.setItem(insert_row, 0, index_item)
+        
+        # 开始时间
+        start_item = QTableWidgetItem(self._format_time(start_time))
+        self.original_subtitle_table.setItem(insert_row, 1, start_item)
+        
+        # 结束时间
+        end_item = QTableWidgetItem(self._format_time(end_time))
+        self.original_subtitle_table.setItem(insert_row, 2, end_item)
+        
+        # 字幕文本
+        text_item = QTableWidgetItem("")
+        self.original_subtitle_table.setItem(insert_row, 3, text_item)
+        
+        # 恢复信号
+        self._unblock_item_changed_signal()
+        
+        # 更新序号
+        self._update_original_subtitle_indices()
+        
+        # 选中新添加的行
+        self.original_subtitle_table.selectRow(insert_row)
+        
+        # 更新当前字幕列表
+        self.current_subtitles = self._get_subtitles_from_table(self.original_subtitle_table)
+    
+    def delete_original_row(self):
+        """删除原始字幕表格中选中的行"""
+        current_row = self.original_subtitle_table.currentRow()
+        if current_row < 0:
+            QMessageBox.warning(self, "提示", "请先选择要删除的行")
+            return
+        
+        reply = QMessageBox.question(
+            self, "确认删除", "确定要删除这一行吗？",
+            QMessageBox.Yes | QMessageBox.No
+        )
+        
+        if reply == QMessageBox.Yes:
+            # 临时阻止信号
+            self._block_item_changed_signal()
+            
+            self.original_subtitle_table.removeRow(current_row)
+            
+            # 更新序号
+            self._update_original_subtitle_indices()
+            
+            # 恢复信号
+            self._unblock_item_changed_signal()
+            
+            # 更新当前字幕列表
+            self.current_subtitles = self._get_subtitles_from_table(self.original_subtitle_table)
+    
+    def _block_item_changed_signal(self):
+        """临时阻止 itemChanged 信号"""
+        self.original_subtitle_table.blockSignals(True)
+    
+    def _unblock_item_changed_signal(self):
+        """恢复 itemChanged 信号"""
+        self.original_subtitle_table.blockSignals(False)
+    
+    def _update_original_subtitle_indices(self):
+        """更新原始字幕表格的序号"""
+        # 临时阻止信号，避免触发更新
+        self._block_item_changed_signal()
+        
+        for i in range(self.original_subtitle_table.rowCount()):
+            index_item = self.original_subtitle_table.item(i, 0)
+            if index_item:
+                index_item.setText(str(i + 1))
+            else:
+                # 如果序号列不存在，创建它
+                index_item = QTableWidgetItem(str(i + 1))
+                index_item.setFlags(index_item.flags() & ~Qt.ItemIsEditable)
+                self.original_subtitle_table.setItem(i, 0, index_item)
+        
+        # 恢复信号
+        self._unblock_item_changed_signal()
     
     def on_translated_table_changed(self, item: QTableWidgetItem):
         """翻译字幕表格内容改变时的回调"""

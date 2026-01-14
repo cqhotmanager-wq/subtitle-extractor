@@ -393,6 +393,9 @@ class SubtitleOptimizer:
         if not segments:
             return []
         
+        # 首先按开始时间排序，确保时间轴顺序正确
+        segments = sorted(segments, key=lambda x: (x.start, x.end))
+        
         # 0. 根据语言类型截断过长字幕
         # 中文、日文、韩文：>100字符截断为100字符（注意双字节字符，要成对截取）
         # 其他语言：>300字符截断为300字符
@@ -561,6 +564,9 @@ class SubtitleOptimizer:
             ))
         
         # 6. 最终检查：确保所有条目不重叠且符合时长要求
+        # 再次按时间排序，确保顺序正确
+        optimized = sorted(optimized, key=lambda x: (x.start, x.end))
+        
         final = []
         
         for i, seg in enumerate(optimized):
@@ -620,6 +626,13 @@ class SubtitleOptimizer:
                 text=text
             ))
         
+        # 最终确保按时间排序
+        final = sorted(final, key=lambda x: (x.start, x.end))
+        
+        # 重新分配索引，确保索引连续
+        for i, seg in enumerate(final):
+            seg.index = i + 1
+        
         return final
     
     def merge_sentences(self, segments: List[SubtitleItem]) -> List[SubtitleItem]:
@@ -634,6 +647,9 @@ class SubtitleOptimizer:
         """
         if not segments:
             return []
+        
+        # 首先按开始时间排序，确保时间轴顺序正确
+        segments = sorted(segments, key=lambda x: (x.start, x.end))
         
         merged = []
         current_text = []
@@ -678,7 +694,16 @@ class SubtitleOptimizer:
                 text=" ".join(current_text)
             ))
         
-        return merged if merged else segments
+        result = merged if merged else segments
+        
+        # 最终确保按时间排序
+        result = sorted(result, key=lambda x: (x.start, x.end))
+        
+        # 重新分配索引，确保索引连续
+        for i, seg in enumerate(result):
+            seg.index = i + 1
+        
+        return result
 
 
 class SubtitleWriter:

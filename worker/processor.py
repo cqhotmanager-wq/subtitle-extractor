@@ -278,6 +278,13 @@ class SubtitleProcessorWorker(QThread):
             )
             print(f"VAD过滤: {original_count} -> {filtered_count} (移除 {removed_count} 条非语音段字幕)")
         
+        # 确保按时间排序
+        filtered = sorted(filtered, key=lambda x: (x.start, x.end))
+        
+        # 重新分配索引，确保索引连续
+        for i, seg in enumerate(filtered):
+            seg.index = i + 1
+        
         return filtered
     
     def _transcribe(self, audio_path: str) -> list:
@@ -299,12 +306,21 @@ class SubtitleProcessorWorker(QThread):
             initial_prompt=initial_prompt
         )
         # 转换为统一格式
-        return [SubtitleItem(
+        subtitle_items = [SubtitleItem(
             index=i+1,
             start=seg.start,
             end=seg.end,
             text=seg.text
         ) for i, seg in enumerate(segments)]
+        
+        # 按开始时间排序，确保时间轴顺序正确
+        subtitle_items = sorted(subtitle_items, key=lambda x: (x.start, x.end))
+        
+        # 重新分配索引，确保索引连续
+        for i, item in enumerate(subtitle_items):
+            item.index = i + 1
+        
+        return subtitle_items
     
     def _optimize_subtitles(self, segments: List[SubtitleItem]) -> List[SubtitleItem]:
         """优化字幕时间轴"""

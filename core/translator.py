@@ -10,6 +10,10 @@ from core.subtitle import SubtitleItem
 from core.logger import get_logger
 from core.local_translator import LocalTranslator, NLLB_LANGUAGE_CODES
 
+# 全局 translator 实例缓存，避免重复初始化 LLM
+_translator_cache = {}
+_local_translator_instance = None
+
 
 class SubtitleTranslator:
     """字幕翻译器，使用 LangChain 调用大模型"""
@@ -67,9 +71,17 @@ class SubtitleTranslator:
             from langchain_openai import ChatOpenAI
             from langchain_core.messages import HumanMessage, SystemMessage
             
+            self.logger.info("=" * 60)
+            self.logger.info("开始初始化LLM")
+            self.logger.info(f"  模型名称: {self.model_name}")
+            self.logger.info(f"  温度参数: {self.temperature}")
+            self.logger.info(f"  Base URL: {self.base_url if self.base_url else '默认OpenAI API'}")
+            self.logger.info(f"  API Key: {'已设置' if self.api_key else '未设置'}")
+            
             # 设置环境变量
             if self.api_key:
                 os.environ["OPENAI_API_KEY"] = self.api_key
+                self.logger.debug("已设置 OPENAI_API_KEY 环境变量")
             
             # 创建LLM实例
             # 新版本langchain-openai使用model而不是model_name
@@ -83,16 +95,27 @@ class SubtitleTranslator:
                 # 自定义API地址
                 llm_kwargs["base_url"] = self.base_url
                 llm_kwargs["api_key"] = self.api_key
+                self.logger.info(f"  使用自定义API地址: {self.base_url}")
             elif self.api_key:
                 # 如果提供了API key但没有base_url，使用默认OpenAI API
                 llm_kwargs["api_key"] = self.api_key
+                self.logger.info("  使用默认OpenAI API")
+            else:
+                self.logger.warning("  警告: 未提供API密钥")
             
+            self.logger.debug(f"LLM参数: {llm_kwargs}")
             self.llm = ChatOpenAI(**llm_kwargs)
+            self.logger.info("LLM初始化成功")
+            self.logger.info("=" * 60)
             
             return True
         except ImportError as e:
+            self.logger.error(f"导入错误: {e}")
             raise RuntimeError(f"未安装 langchain，请运行: pip install langchain>=1.0.0 langchain-openai>=0.1.0 langchain-core>=0.2.0\n错误详情: {e}")
         except Exception as e:
+            self.logger.error(f"初始化LLM失败: {e}")
+            import traceback
+            self.logger.exception("初始化LLM异常详情:")
             raise RuntimeError(f"初始化LLM失败: {e}")
     
     def translate(self, subtitles: List[SubtitleItem], target_language: str = "中文",
@@ -220,7 +243,7 @@ class SubtitleTranslator:
         try:
             from langchain_core.messages import HumanMessage, SystemMessage
             
-            system_prompt = f"""你是一名专业的电影译制人员。首先对原语言的电影字幕进行修复，修正语法错误，剔除重复的语句，然后请将以下电影字幕翻译成{target_language}。
+            system_prompt = f"""你是一名专业的电影译制人员。首先对原语言的电影字幕进行修复，修正语法错误，剔除不规范的语句，剔除不符合上下文的语句，然后请将以下电影字幕翻译成{target_language}。
 要求翻译自然流畅，符合目标语言习惯，要掌握对话的上下文语义。"""
             
             user_prompt = f"请翻译：{text}"
@@ -249,24 +272,40 @@ class SubtitleTranslator:
             翻译后的文本
         """
         if not text or not text.strip():
+            self.logger.debug("文本为空，直接返回")
             return text
+        
+        self.logger.debug(f"开始在线翻译")
+        self.logger.debug(f"  源语言: {src_lang}")
+        self.logger.debug(f"  目标语言: {tgt_lang}")
+        self.logger.debug(f"  原文: {text[:100]}{'...' if len(text) > 100 else ''}")
         
         # 初始化LLM
         if self.llm is None:
-            self.logger.info("正在初始化LLM...")
+            self.logger.info("LLM未初始化，开始初始化...")
             self._init_llm()
-            self.logger.info("LLM初始化完成")
+        else:
+            self.logger.debug("LLM已初始化，复用现有实例")
         
         try:
             from langchain_core.messages import HumanMessage
             
             # 构建翻译提示（只输出翻译结果，不添加解释）
             prompt = f"请将以下文本从 {src_lang} 翻译为 {tgt_lang}，只输出翻译结果：\n{text}"
+            self.logger.debug(f"翻译提示: {prompt[:200]}{'...' if len(prompt) > 200 else ''}")
             
             messages = [HumanMessage(content=prompt)]
+            self.logger.debug("正在调用LLM...")
             response = self.llm.invoke(messages)
+            self.logger.debug("LLM调用成功")
+            
+            if not hasattr(response, 'content'):
+                self.logger.error(f"LLM响应格式异常: {type(response)}")
+                self.logger.error(f"响应内容: {response}")
+                raise RuntimeError(f"LLM响应格式异常: 缺少content属性")
             
             translated_text = response.content.strip()
+            self.logger.debug(f"原始响应: {translated_text[:200]}{'...' if len(translated_text) > 200 else ''}")
             
             # 清理可能的额外说明
             # 如果响应包含"翻译结果："等前缀，移除它们
@@ -274,6 +313,10 @@ class SubtitleTranslator:
             for prefix in prefixes:
                 if translated_text.startswith(prefix):
                     translated_text = translated_text[len(prefix):].strip()
+                    self.logger.debug(f"移除前缀 '{prefix}'")
+            
+            self.logger.debug(f"翻译结果: {translated_text[:100]}{'...' if len(translated_text) > 100 else ''}")
+            self.logger.info(f"翻译成功: {text[:50]}... -> {translated_text[:50]}...")
             
             return translated_text
             
@@ -281,6 +324,9 @@ class SubtitleTranslator:
             self.logger.error(f"在线翻译失败: {e}")
             import traceback
             self.logger.exception("在线翻译异常详情:")
+            self.logger.error(f"  原文: {text}")
+            self.logger.error(f"  源语言: {src_lang}")
+            self.logger.error(f"  目标语言: {tgt_lang}")
             raise RuntimeError(f"在线翻译失败: {e}")
 
 
@@ -296,7 +342,12 @@ def local_translate(text: str, src_lang: str, tgt_lang: str) -> str:
     Returns:
         翻译后的文本
     """
-    translator = LocalTranslator()
+    # 使用全局实例避免重复创建
+    global _local_translator_instance
+    if _local_translator_instance is None:
+        _local_translator_instance = LocalTranslator()
+    
+    translator = _local_translator_instance
     
     # 获取语言码
     src_code = LocalTranslator.get_language_code(src_lang)
@@ -328,13 +379,32 @@ def online_translate(text: str, src_lang: str, tgt_lang: str,
     Returns:
         翻译后的文本
     """
-    translator = SubtitleTranslator(
-        api_key=api_key,
-        base_url=base_url,
-        model_name=model_name,
-        temperature=temperature
-    )
-    return translator.online_translate(text, src_lang, tgt_lang)
+    logger = get_logger()
+    logger.debug(f"online_translate 函数调用")
+    logger.debug(f"  参数: src_lang={src_lang}, tgt_lang={tgt_lang}, model={model_name}")
+    logger.debug(f"  base_url={base_url}, api_key={'已设置' if api_key else '未设置'}")
+    
+    # 使用缓存避免重复创建 translator 实例
+    cache_key = (api_key, base_url, model_name, temperature)
+    if cache_key not in _translator_cache:
+        logger.debug("创建新的 translator 实例")
+        _translator_cache[cache_key] = SubtitleTranslator(
+            api_key=api_key,
+            base_url=base_url,
+            model_name=model_name,
+            temperature=temperature
+        )
+    else:
+        logger.debug("复用缓存的 translator 实例")
+    
+    translator = _translator_cache[cache_key]
+    try:
+        result = translator.online_translate(text, src_lang, tgt_lang)
+        logger.debug(f"online_translate 返回结果: {result[:100] if result else 'None'}")
+        return result
+    except Exception as e:
+        logger.error(f"online_translate 函数内部异常: {e}")
+        raise
 
 
 def translate(text: str, src_lang: str, tgt_lang: str, mode: str = "online",
@@ -359,6 +429,13 @@ def translate(text: str, src_lang: str, tgt_lang: str, mode: str = "online",
     Raises:
         RuntimeError: 翻译失败时抛出异常
     """
+    logger = get_logger()
+    logger.debug(f"translate 函数调用")
+    logger.debug(f"  模式: {mode}")
+    logger.debug(f"  源语言: {src_lang}, 目标语言: {tgt_lang}")
+    logger.debug(f"  文本长度: {len(text)} 字符")
+    logger.debug(f"  文本预览: {text[:100]}{'...' if len(text) > 100 else ''}")
+    
     if mode == "local":
         try:
             return local_translate(text, src_lang, tgt_lang)
@@ -389,9 +466,19 @@ def translate(text: str, src_lang: str, tgt_lang: str, mode: str = "online",
             else:
                 raise RuntimeError(f"本地翻译失败，且未配置在线翻译API密钥: {e}")
     elif mode == "online":
+        logger.debug("使用在线翻译模式")
         if not api_key:
+            logger.error("在线翻译需要配置API密钥，但未提供")
             raise RuntimeError("在线翻译需要配置API密钥")
-        return online_translate(text, src_lang, tgt_lang, api_key, base_url, model_name, temperature)
+        logger.debug(f"调用 online_translate，参数: api_key={'已设置' if api_key else '未设置'}, base_url={base_url}, model={model_name}")
+        try:
+            result = online_translate(text, src_lang, tgt_lang, api_key, base_url, model_name, temperature)
+            logger.debug(f"translate 函数返回结果: {result[:100] if result else 'None'}")
+            return result
+        except Exception as e:
+            logger.error(f"translate 函数中 online_translate 调用失败: {e}")
+            raise
     else:
+        logger.error(f"不支持的翻译模式: {mode}")
         raise ValueError(f"不支持的翻译模式: {mode}，必须是 'local' 或 'online'")
 

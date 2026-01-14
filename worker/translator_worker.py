@@ -96,6 +96,11 @@ class TranslatorWorker(QThread):
                     progress = 20 + int(70 * (i / total))
                     self.progress_updated.emit(f"正在翻译第 {i+1}/{total} 条...", progress)
                     
+                    self.logger.info(f"开始翻译第 {i+1}/{total} 条字幕")
+                    self.logger.debug(f"  原文: {subtitle.text[:100]}{'...' if len(subtitle.text) > 100 else ''}")
+                    self.logger.debug(f"  翻译参数: mode={self.translate_mode}, src={self.src_language}, tgt={self.target_language}")
+                    self.logger.debug(f"  API配置: api_key={'已设置' if self.api_key else '未设置'}, base_url={self.base_url}, model={self.model_name}")
+                    
                     # 使用统一翻译接口
                     translated_text = translate(
                         text=subtitle.text,
@@ -107,6 +112,16 @@ class TranslatorWorker(QThread):
                         model_name=self.model_name,
                         temperature=self.temperature
                     )
+                    
+                    self.logger.info(f"第 {i+1}/{total} 条翻译成功")
+                    self.logger.debug(f"  翻译结果: {translated_text[:100]}{'...' if len(translated_text) > 100 else ''}")
+                    
+                    # 检查翻译结果是否为空或与原文相同
+                    if not translated_text or not translated_text.strip():
+                        self.logger.warning(f"第 {i+1} 条翻译结果为空，使用原文")
+                        translated_text = subtitle.text
+                    elif translated_text.strip() == subtitle.text.strip():
+                        self.logger.warning(f"第 {i+1} 条翻译结果与原文相同，可能翻译失败")
                     
                     # 创建翻译后的字幕项（保持原时间轴）
                     translated.append(SubtitleItem(
@@ -120,7 +135,10 @@ class TranslatorWorker(QThread):
                     
                 except Exception as e:
                     # 单条翻译失败，记录错误但继续处理
-                    self.logger.warning(f"第 {i+1} 条翻译失败: {e}，使用原文")
+                    self.logger.error(f"第 {i+1} 条翻译失败: {e}")
+                    import traceback
+                    self.logger.exception(f"第 {i+1} 条翻译异常详情:")
+                    self.logger.warning(f"第 {i+1} 条翻译失败，使用原文")
                     translated.append(SubtitleItem(
                         index=subtitle.index,
                         start=subtitle.start,

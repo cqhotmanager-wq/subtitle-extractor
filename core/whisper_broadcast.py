@@ -28,7 +28,7 @@ class WhisperXEngine:
         初始化 Whisper 引擎
         
         Args:
-            model_size: Whisper 模型大小 (tiny, base, small, medium, large, large-v2, large-v3)
+            model_size: Whisper 模型大小 (tiny, base, small, medium, large, large-v2, large-v3, large-v3-turbo)
             device: 运行设备 (cuda, cpu, auto)
             language: 语言代码 (None=自动检测)
             compute_type: 计算类型（whisper库不使用此参数，保留以兼容接口）

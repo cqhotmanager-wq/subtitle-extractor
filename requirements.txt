@@ -13,9 +13,10 @@ PySide6>=6.6.0
 # - CUDA 11.8: --index-url https://download.pytorch.org/whl/cu118
 # - CUDA 12.1: --index-url https://download.pytorch.org/whl/cu121
 # - CPU only: pip install torch torchvision torchaudio
-torch>=2.8.0
-torchvision>=2.8.0
-torchaudio>=2.8.0
+#torch>=2.8.0
+#torchvision>=2.8.0
+#torchaudio>=2.8.0
+torchcodec>=0.91
 
 openai-whisper>=20231117
 

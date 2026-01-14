@@ -82,7 +82,6 @@ class VoiceSeparator:
             total_memory = torch.cuda.get_device_properties(0).total_memory / (1024**3)  # GB
             allocated_memory = torch.cuda.memory_allocated(0) / (1024**3)  # GB
             free_memory = total_memory - allocated_memory
-            
             # 如果总显存小于4GB或可用显存小于3GB，建议使用CPU
             # Demucs模型通常需要至少4-6GB显存
             if total_memory < 4.0:
