@@ -361,15 +361,15 @@ def local_translate(text: str, src_lang: str, tgt_lang: str) -> str:
 
 
 def local_translate_batch(texts: List[str], src_lang: str, tgt_lang: str, 
-                         context_window: int = 2) -> List[str]:
+                         batch_size: int = 3) -> List[str]:
     """
-    本地批量翻译（使用NLLB模型，提供上下文以提高准确度）
+    本地批量翻译（使用NLLB模型，分段提交以提高准确度）
     
     Args:
         texts: 要翻译的文本列表
         src_lang: 源语言（显示名称，如 "中文简体"）
         tgt_lang: 目标语言（显示名称，如 "英文"）
-        context_window: 上下文窗口大小（前后各包含几条字幕作为上下文）
+        batch_size: 每批处理的字幕数量（默认3条，提供上下文但不过多）
     
     Returns:
         翻译后的文本列表
@@ -390,7 +390,7 @@ def local_translate_batch(texts: List[str], src_lang: str, tgt_lang: str,
     if not tgt_code:
         raise ValueError(f"不支持的目标语言: {tgt_lang}")
     
-    return translator.translate_batch(texts, src_code, tgt_code, context_window)
+    return translator.translate_batch(texts, src_code, tgt_code, batch_size)
 
 
 def online_translate(text: str, src_lang: str, tgt_lang: str,

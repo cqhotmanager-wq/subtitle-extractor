@@ -6,7 +6,7 @@
 from PySide6.QtCore import QThread, Signal, QMutex
 from typing import List
 from core.subtitle import SubtitleItem
-from core.translator import translate, SubtitleTranslator, local_translate_batch
+from core.translator import translate, SubtitleTranslator
 from core.logger import get_logger
 
 
@@ -82,8 +82,8 @@ class TranslatorWorker(QThread):
                 self.logger.info("使用批量翻译模式（在线翻译）")
                 translated = self._translate_batch_online()
             else:
-                # 本地翻译：使用批量翻译提供上下文以提高准确度
-                self.logger.info("使用批量翻译模式（本地翻译，带上下文）")
+                # 本地翻译：逐条翻译
+                self.logger.info("使用逐条翻译模式（本地翻译）")
                 translated = self._translate_batch_local()
             
             if len(translated) != total:
@@ -244,55 +244,48 @@ class TranslatorWorker(QThread):
         return translated
     
     def _translate_batch_local(self) -> List[SubtitleItem]:
-        """批量翻译（本地翻译模式，带上下文以提高准确度）"""
+        """逐条翻译（本地翻译模式）"""
         translated = []
         total = len(self.subtitles)
         
-        # 检查是否被停止
-        self._mutex.lock()
-        should_stop = self._stop_flag
-        self._mutex.unlock()
+        self.logger.info(f"开始逐条翻译 {total} 条字幕")
         
-        if should_stop:
-            self.logger.info("翻译被用户停止")
-            return translated
-        
-        try:
-            # 提取所有字幕文本
-            texts = [subtitle.text for subtitle in self.subtitles]
+        for i, subtitle in enumerate(self.subtitles):
+            # 检查是否被停止
+            self._mutex.lock()
+            should_stop = self._stop_flag
+            self._mutex.unlock()
             
-            # 更新进度
-            self.progress_updated.emit("正在批量翻译字幕（带上下文）...", 30)
-            self.logger.info(f"开始批量翻译 {total} 条字幕（带上下文窗口）")
+            if should_stop:
+                self.logger.info(f"翻译被用户停止，已完成 {len(translated)}/{total} 条")
+                self.progress_updated.emit(f"翻译已停止（已完成 {len(translated)}/{total} 条）", 
+                                         20 + int(70 * (len(translated) / total)))
+                return translated
             
-            # 使用批量翻译，上下文窗口大小为2（前后各2条）
-            context_window = 2
-            translated_texts = local_translate_batch(
-                texts=texts,
-                src_lang=self.src_language,
-                tgt_lang=self.target_language,
-                context_window=context_window
-            )
-            
-            # 创建翻译后的字幕项
-            for i, (subtitle, translated_text) in enumerate(zip(self.subtitles, translated_texts)):
-                # 检查是否被停止
-                self._mutex.lock()
-                should_stop = self._stop_flag
-                self._mutex.unlock()
-                
-                if should_stop:
-                    self.logger.info(f"翻译被用户停止，已完成 {len(translated)}/{total} 条")
-                    self.progress_updated.emit(f"翻译已停止（已完成 {len(translated)}/{total} 条）", 
-                                             20 + int(70 * (len(translated) / total)))
-                    # 返回已翻译的部分
-                    break
-                
-                # 更新进度
+            try:
+                # 计算进度
                 progress = 20 + int(70 * (i / total))
-                self.progress_updated.emit(f"正在处理第 {i+1}/{total} 条...", progress)
+                self.progress_updated.emit(f"正在翻译第 {i+1}/{total} 条...", progress)
                 
-                # 检查翻译结果
+                self.logger.debug(f"开始翻译第 {i+1}/{total} 条字幕")
+                self.logger.debug(f"  原文: {subtitle.text[:100]}{'...' if len(subtitle.text) > 100 else ''}")
+                
+                # 使用统一翻译接口逐条翻译
+                translated_text = translate(
+                    text=subtitle.text,
+                    src_lang=self.src_language,
+                    tgt_lang=self.target_language,
+                    mode=self.translate_mode,
+                    api_key=self.api_key,
+                    base_url=self.base_url,
+                    model_name=self.model_name,
+                    temperature=self.temperature
+                )
+                
+                self.logger.debug(f"第 {i+1}/{total} 条翻译成功")
+                self.logger.debug(f"  翻译结果: {translated_text[:100]}{'...' if len(translated_text) > 100 else ''}")
+                
+                # 检查翻译结果是否为空或与原文相同
                 if not translated_text or not translated_text.strip():
                     self.logger.warning(f"第 {i+1} 条翻译结果为空，使用原文")
                     translated_text = subtitle.text
@@ -307,68 +300,24 @@ class TranslatorWorker(QThread):
                     text=translated_text
                 ))
                 
+                # 每10条记录一次进度
                 if (i + 1) % 10 == 0:
                     self.logger.info(f"已处理 {i+1}/{total} 条字幕")
-            
-            self.logger.info(f"批量翻译完成，成功翻译 {len(translated)}/{total} 条")
-            
-        except Exception as e:
-            # 批量翻译失败，降级为逐条翻译
-            self.logger.error(f"批量翻译失败: {e}")
-            import traceback
-            self.logger.exception("批量翻译异常详情:")
-            self.logger.warning("降级为逐条翻译模式")
-            
-            # 降级为逐条翻译
-            for i, subtitle in enumerate(self.subtitles):
-                # 检查是否被停止
-                self._mutex.lock()
-                should_stop = self._stop_flag
-                self._mutex.unlock()
                 
-                if should_stop:
-                    self.logger.info(f"翻译被用户停止，已完成 {len(translated)}/{total} 条")
-                    self.progress_updated.emit(f"翻译已停止（已完成 {len(translated)}/{total} 条）", 
-                                             20 + int(70 * (len(translated) / total)))
-                    break
-                
-                try:
-                    # 计算进度
-                    progress = 20 + int(70 * (i / total))
-                    self.progress_updated.emit(f"正在翻译第 {i+1}/{total} 条...", progress)
-                    
-                    # 使用统一翻译接口
-                    translated_text = translate(
-                        text=subtitle.text,
-                        src_lang=self.src_language,
-                        tgt_lang=self.target_language,
-                        mode=self.translate_mode,
-                        api_key=self.api_key,
-                        base_url=self.base_url,
-                        model_name=self.model_name,
-                        temperature=self.temperature
-                    )
-                    
-                    # 检查翻译结果
-                    if not translated_text or not translated_text.strip():
-                        translated_text = subtitle.text
-                    
-                    translated.append(SubtitleItem(
-                        index=subtitle.index,
-                        start=subtitle.start,
-                        end=subtitle.end,
-                        text=translated_text
-                    ))
-                    
-                except Exception as e2:
-                    self.logger.error(f"第 {i+1} 条翻译失败: {e2}")
-                    translated.append(SubtitleItem(
-                        index=subtitle.index,
-                        start=subtitle.start,
-                        end=subtitle.end,
-                        text=subtitle.text
-                    ))
+            except Exception as e:
+                # 单条翻译失败，记录错误但继续处理
+                self.logger.error(f"第 {i+1} 条翻译失败: {e}")
+                import traceback
+                self.logger.exception(f"第 {i+1} 条翻译异常详情:")
+                self.logger.warning(f"第 {i+1} 条翻译失败，使用原文")
+                translated.append(SubtitleItem(
+                    index=subtitle.index,
+                    start=subtitle.start,
+                    end=subtitle.end,
+                    text=subtitle.text  # 使用原文
+                ))
         
+        self.logger.info(f"逐条翻译完成，成功翻译 {len(translated)}/{total} 条")
         return translated
     
     def stop(self):

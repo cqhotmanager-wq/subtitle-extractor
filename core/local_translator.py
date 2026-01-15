@@ -1,6 +1,7 @@
 """
 本地翻译模块 - 使用 HuggingFace NLLB 模型进行翻译
 """
+import re
 import torch
 from typing import Optional, List
 from core.logger import get_logger
@@ -198,15 +199,15 @@ class LocalTranslator:
             raise RuntimeError(f"本地翻译失败: {e}")
     
     def translate_batch(self, texts: List[str], src_lang: str, tgt_lang: str, 
-                       context_window: int = 2) -> List[str]:
+                       batch_size: int = 3) -> List[str]:
         """
-        批量翻译文本列表，提供上下文以提高准确度
+        批量翻译文本列表，分段提交以提高准确度
         
         Args:
             texts: 要翻译的文本列表
             src_lang: 源语言（NLLB语言码，如 "zho_Hans"）
             tgt_lang: 目标语言（NLLB语言码，如 "eng_Latn"）
-            context_window: 上下文窗口大小（前后各包含几条字幕作为上下文）
+            batch_size: 每批处理的字幕数量（默认3条，提供上下文但不过多）
         
         Returns:
             翻译后的文本列表
@@ -231,41 +232,60 @@ class LocalTranslator:
         translated_results = []
         total = len(texts)
         
-        self.logger.info(f"开始批量翻译，共 {total} 条字幕，上下文窗口={context_window}")
+        self.logger.info(f"开始分段批量翻译，共 {total} 条字幕，每批 {batch_size} 条")
         
-        # 使用滑动窗口方式，每次翻译时包含上下文
-        for i, current_text in enumerate(texts):
-            if not current_text or not current_text.strip():
-                translated_results.append(current_text)
+        # 分段处理：每次处理 batch_size 条字幕
+        # 每批内部有上下文，批与批之间不重叠，避免重复翻译
+        i = 0
+        batch_num = 0
+        while i < total:
+            batch_num += 1
+            # 确定当前批次的结束位置
+            end_idx = min(i + batch_size, total)
+            batch_texts = texts[i:end_idx]
+            
+            # 过滤空文本，但保留空文本的位置信息
+            valid_batch_texts = []
+            valid_positions = []  # 记录有效文本在批次中的位置
+            
+            for j, t in enumerate(batch_texts):
+                if t and t.strip():
+                    valid_batch_texts.append(t.strip())
+                    valid_positions.append(j)
+            
+            if not valid_batch_texts:
+                # 如果整批都是空文本，直接添加空结果
+                translated_results.extend([""] * len(batch_texts))
+                i = end_idx
                 continue
             
             try:
-                # 构建上下文：包含前后各 context_window 条字幕
-                start_idx = max(0, i - context_window)
-                end_idx = min(total, i + context_window + 1)
+                # 将批次文本合并，用换行符分隔
+                combined_text = "\n".join(valid_batch_texts)
                 
-                # 收集上下文文本
-                context_texts = []
-                for j in range(start_idx, end_idx):
-                    if texts[j] and texts[j].strip():
-                        context_texts.append(texts[j].strip())
-                
-                # 将上下文文本合并，用换行符分隔
-                # 这样模型可以看到完整的上下文，提高翻译准确度
-                combined_text = "\n".join(context_texts)
-                
-                # 如果文本太长，只使用当前文本和最近的上下文
-                max_length = 1024  # NLLB模型的最大长度限制
+                # 限制最大长度，避免超出模型限制
+                max_length = 512  # 使用较小的长度，确保翻译质量
                 if len(combined_text) > max_length:
-                    # 只保留当前文本和最近的上下文
-                    if i > 0 and texts[i-1] and texts[i-1].strip():
-                        combined_text = texts[i-1].strip() + "\n" + current_text.strip()
+                    # 如果文本太长，只处理前几条
+                    truncated_texts = []
+                    truncated_positions = []
+                    current_length = 0
+                    for idx, t in enumerate(valid_batch_texts):
+                        if current_length + len(t) + 1 <= max_length:
+                            truncated_texts.append(t)
+                            truncated_positions.append(valid_positions[idx])
+                            current_length += len(t) + 1
+                        else:
+                            break
+                    if truncated_texts:
+                        combined_text = "\n".join(truncated_texts)
+                        valid_positions = truncated_positions
                     else:
-                        combined_text = current_text.strip()
-                    
-                    # 如果还是太长，只使用当前文本
-                    if len(combined_text) > max_length:
-                        combined_text = current_text.strip()
+                        # 如果第一条就太长，只取第一条
+                        combined_text = valid_batch_texts[0][:max_length]
+                        valid_positions = [valid_positions[0]]
+                
+                self.logger.debug(f"翻译批次 {batch_num}: 第 {i+1}-{end_idx} 条，共 {len(valid_batch_texts)} 条有效文本")
                 
                 # 编码输入文本
                 inputs = LocalTranslator._tokenizer(
@@ -292,61 +312,125 @@ class LocalTranslator:
                     skip_special_tokens=True
                 ).strip()
                 
-                # 从翻译结果中提取当前文本的翻译
-                # 如果上下文包含多条，需要从结果中提取对应的部分
-                if len(context_texts) > 1:
-                    # 按行分割翻译结果
-                    translated_lines = [line.strip() for line in translated_combined.split('\n') if line.strip()]
+                # 按行分割翻译结果（尝试多种方式）
+                translated_lines = [line.strip() for line in translated_combined.split('\n') if line.strip()]
+                
+                # 如果行数不匹配，尝试其他分割方式
+                expected_lines = len(valid_batch_texts)
+                actual_lines = len(translated_lines)
+                
+                if actual_lines != expected_lines:
+                    self.logger.debug(
+                        f"批次 {batch_num}: 翻译结果行数不匹配 "
+                        f"(期望 {expected_lines} 行，实际 {actual_lines} 行)"
+                    )
                     
-                    # 找到当前文本在上下文中的位置
-                    current_idx_in_context = i - start_idx
+                    # 如果只有一行但期望多行，尝试按句号等分割
+                    if actual_lines == 1 and expected_lines > 1:
+                        # 尝试按句号、问号、感叹号分割
+                        # 匹配句号、问号、感叹号后跟空格或换行
+                        sentences = re.split(r'([.!?。！？]\s*)', translated_combined)
+                        # 重新组合句子
+                        new_lines = []
+                        current_sentence = ""
+                        for part in sentences:
+                            current_sentence += part
+                            if part.strip() and part.strip()[-1] in '.!?。！？':
+                                new_lines.append(current_sentence.strip())
+                                current_sentence = ""
+                        if current_sentence.strip():
+                            new_lines.append(current_sentence.strip())
+                        
+                        if len(new_lines) >= expected_lines:
+                            translated_lines = new_lines[:expected_lines]
+                            self.logger.debug(f"按句子分割成功，得到 {len(translated_lines)} 行")
+                        elif len(new_lines) > 0:
+                            # 如果分割后行数还是不够，至少使用分割的结果
+                            translated_lines = new_lines
+                            self.logger.debug(f"按句子分割得到 {len(translated_lines)} 行（少于期望）")
                     
-                    # 确保索引有效
-                    if current_idx_in_context < len(translated_lines):
-                        translated_text = translated_lines[current_idx_in_context]
-                    elif len(translated_lines) > 0:
-                        # 如果行数不匹配，尝试使用对应位置的行
-                        # 如果上下文有N条，翻译结果也应该有N条
-                        # 如果行数相同，使用对应位置；否则使用最后一行
-                        if len(translated_lines) == len(context_texts):
-                            # 行数匹配，使用对应位置
-                            translated_text = translated_lines[current_idx_in_context] if current_idx_in_context < len(translated_lines) else translated_lines[-1]
-                        else:
-                            # 行数不匹配，尝试智能匹配
-                            # 如果只有一行，可能是整个上下文被翻译成了一句话
-                            if len(translated_lines) == 1:
-                                # 整个上下文被翻译成一句话，使用整个结果
-                                translated_text = translated_combined
-                            else:
-                                # 使用最后一行（可能是当前文本的翻译）
-                                translated_text = translated_lines[-1]
-                    else:
-                        # 没有翻译结果，使用整个结果
-                        translated_text = translated_combined
+                    # 如果行数多于期望，只取前N行
+                    elif actual_lines > expected_lines:
+                        translated_lines = translated_lines[:expected_lines]
+                        self.logger.debug(f"翻译结果行数过多，只取前 {expected_lines} 行")
+                
+                # 将翻译结果映射回原始批次
+                batch_results = [""] * len(batch_texts)
+                
+                # 如果翻译结果仍然不足，尝试逐条翻译缺失的部分
+                if len(translated_lines) < len(valid_positions):
+                    self.logger.warning(
+                        f"批次 {batch_num}: 翻译结果不足 "
+                        f"(期望 {len(valid_positions)} 条，实际 {len(translated_lines)} 条)，"
+                        f"将逐条翻译缺失部分"
+                    )
+                    
+                    # 先分配已有的翻译结果
+                    for pos_idx, pos in enumerate(valid_positions):
+                        if pos_idx < len(translated_lines):
+                            batch_results[pos] = translated_lines[pos_idx]
+                    
+                    # 对缺失的部分逐条翻译
+                    for pos_idx, pos in enumerate(valid_positions):
+                        if pos_idx >= len(translated_lines):
+                            try:
+                                # 逐条翻译缺失的文本
+                                single_text = batch_texts[pos]
+                                single_inputs = LocalTranslator._tokenizer(
+                                    single_text,
+                                    return_tensors="pt",
+                                    padding=True,
+                                    truncation=True,
+                                    max_length=max_length
+                                ).to(LocalTranslator._device)
+                                
+                                with torch.no_grad():
+                                    single_outputs = LocalTranslator._model.generate(
+                                        **single_inputs,
+                                        forced_bos_token_id=tgt_lang_id,
+                                        max_length=max_length,
+                                        num_beams=5,
+                                        early_stopping=True
+                                    )
+                                
+                                single_translated = LocalTranslator._tokenizer.decode(
+                                    single_outputs[0],
+                                    skip_special_tokens=True
+                                ).strip()
+                                
+                                batch_results[pos] = single_translated
+                                self.logger.debug(f"第 {i+pos+1} 条逐条翻译成功")
+                                
+                            except Exception as e:
+                                self.logger.warning(f"第 {i+pos+1} 条逐条翻译失败: {e}，使用原文")
+                                batch_results[pos] = batch_texts[pos]
                 else:
-                    # 只有一条文本，直接使用翻译结果
-                    translated_text = translated_combined
+                    # 翻译结果充足，正常分配
+                    for pos_idx, pos in enumerate(valid_positions):
+                        if pos_idx < len(translated_lines):
+                            batch_results[pos] = translated_lines[pos_idx]
+                        else:
+                            # 理论上不应该到这里，但为了安全起见
+                            self.logger.warning(f"第 {i+pos+1} 条翻译结果缺失，使用原文")
+                            batch_results[pos] = batch_texts[pos]
                 
-                # 清理翻译结果
-                translated_text = translated_text.strip()
+                translated_results.extend(batch_results)
                 
-                # 如果翻译结果为空或与原文相同，使用原文
-                if not translated_text:
-                    self.logger.warning(f"第 {i+1} 条翻译结果为空，使用原文")
-                    translated_text = current_text
-                elif translated_text == current_text:
-                    self.logger.debug(f"第 {i+1} 条翻译结果与原文相同（可能是同语言）")
-                
-                translated_results.append(translated_text)
+                # 记录进度
+                if batch_num % 10 == 0:
+                    self.logger.info(f"已处理 {end_idx}/{total} 条字幕 ({batch_num} 批)")
                 
             except Exception as e:
-                self.logger.error(f"第 {i+1} 条翻译失败: {e}")
+                self.logger.error(f"批次 {batch_num} 翻译失败: {e}")
                 import traceback
-                self.logger.exception(f"第 {i+1} 条翻译异常详情:")
+                self.logger.exception(f"批次翻译异常详情:")
                 # 翻译失败，使用原文
-                translated_results.append(current_text)
+                translated_results.extend(batch_texts)
+            
+            # 移动到下一批（不重叠）
+            i = end_idx
         
-        self.logger.info(f"批量翻译完成，成功翻译 {len(translated_results)}/{total} 条")
+        self.logger.info(f"分段批量翻译完成，成功翻译 {len(translated_results)}/{total} 条")
         return translated_results
     
     @staticmethod
