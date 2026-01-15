@@ -5,7 +5,6 @@
 import os
 from typing import List, Optional
 
-
 from core.subtitle import SubtitleItem
 from core.logger import get_logger
 from core.local_translator import LocalTranslator, NLLB_LANGUAGE_CODES
@@ -359,6 +358,39 @@ def local_translate(text: str, src_lang: str, tgt_lang: str) -> str:
         raise ValueError(f"不支持的目标语言: {tgt_lang}")
     
     return translator.translate(text, src_code, tgt_code)
+
+
+def local_translate_batch(texts: List[str], src_lang: str, tgt_lang: str, 
+                         context_window: int = 2) -> List[str]:
+    """
+    本地批量翻译（使用NLLB模型，提供上下文以提高准确度）
+    
+    Args:
+        texts: 要翻译的文本列表
+        src_lang: 源语言（显示名称，如 "中文简体"）
+        tgt_lang: 目标语言（显示名称，如 "英文"）
+        context_window: 上下文窗口大小（前后各包含几条字幕作为上下文）
+    
+    Returns:
+        翻译后的文本列表
+    """
+    # 使用全局实例避免重复创建
+    global _local_translator_instance
+    if _local_translator_instance is None:
+        _local_translator_instance = LocalTranslator()
+    
+    translator = _local_translator_instance
+    
+    # 获取语言码
+    src_code = LocalTranslator.get_language_code(src_lang)
+    tgt_code = LocalTranslator.get_language_code(tgt_lang)
+    
+    if not src_code:
+        raise ValueError(f"不支持的源语言: {src_lang}")
+    if not tgt_code:
+        raise ValueError(f"不支持的目标语言: {tgt_lang}")
+    
+    return translator.translate_batch(texts, src_code, tgt_code, context_window)
 
 
 def online_translate(text: str, src_lang: str, tgt_lang: str,
