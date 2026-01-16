@@ -21,9 +21,24 @@ if ! python3 -c "import PyInstaller" 2>/dev/null; then
     pip3 install pyinstaller
 fi
 
-# Set build directory
+# Set build directory and paths
 BUILD_DIR="dist"
 SPEC_FILE="build_config/pyinstaller_macos.spec"
+
+# Change to project root directory (parent of build_config)
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+# Verify main.py exists
+if [ ! -f "$PROJECT_ROOT/main.py" ]; then
+    echo "ERROR: main.py not found in $PROJECT_ROOT"
+    exit 1
+fi
+
+cd "$PROJECT_ROOT"
+
+echo "Project root: $PROJECT_ROOT"
+echo ""
 
 # Clean previous builds
 echo "Cleaning previous builds..."
@@ -37,11 +52,14 @@ echo "Detected architecture: $ARCH"
 echo ""
 echo "Building executable..."
 echo "Using spec file: $SPEC_FILE"
+echo "Project root: $PROJECT_ROOT"
 echo ""
 
 python3 -m PyInstaller \
     --clean \
     --noconfirm \
+    --workpath build \
+    --distpath "$BUILD_DIR" \
     "$SPEC_FILE"
 
 if [ $? -ne 0 ]; then

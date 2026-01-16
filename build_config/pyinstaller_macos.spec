@@ -5,12 +5,27 @@ subtitle-extractor macOS Build Configuration
 """
 
 import sys
+import os
 from pathlib import Path
 
 block_cipher = None
 
 # Get project root directory
-project_root = Path(SPECPATH).parent.parent
+# SPECPATH points to this spec file, so go up two levels to get project root
+spec_file = Path(SPECPATH).resolve()
+project_root = spec_file.parent.parent.resolve()
+
+# Verify main.py exists
+main_py = project_root / 'main.py'
+if not main_py.exists():
+    # Fallback: try using current working directory
+    cwd = Path(os.getcwd()).resolve()
+    if (cwd / 'main.py').exists():
+        project_root = cwd
+    elif (cwd.parent / 'main.py').exists():
+        project_root = cwd.parent
+    else:
+        raise FileNotFoundError(f"Cannot find main.py. Checked: {project_root / 'main.py'}, {cwd / 'main.py'}")
 
 # Data files to include
 datas = [

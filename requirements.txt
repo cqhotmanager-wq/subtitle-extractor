@@ -17,7 +17,7 @@ PySide6>=6.6.0
 #torchvision>=2.8.0
 #torchaudio>=2.8.0
 torchcodec>=0.91
-
+tensorboard
 openai-whisper>=20231117
 
 # ================================================

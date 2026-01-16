@@ -27,9 +27,22 @@ if errorlevel 1 (
     )
 )
 
-REM Set build directory
+REM Set build directory and paths
 set BUILD_DIR=dist
 set SPEC_FILE=build_config\pyinstaller_windows.spec
+
+REM Change to project root directory (parent of build_config)
+cd /d %~dp0..
+set PROJECT_ROOT=%CD%
+
+REM Verify main.py exists
+if not exist "%PROJECT_ROOT%\main.py" (
+    echo ERROR: main.py not found in %PROJECT_ROOT%
+    exit /b 1
+)
+
+echo Project root: %PROJECT_ROOT%
+echo.
 
 REM Clean previous builds
 echo Cleaning previous builds...
@@ -40,11 +53,14 @@ REM Build executable
 echo.
 echo Building executable...
 echo Using spec file: %SPEC_FILE%
+echo Project root: %PROJECT_ROOT%
 echo.
 
 python -m PyInstaller ^
     --clean ^
     --noconfirm ^
+    --workpath build ^
+    --distpath %BUILD_DIR% ^
     %SPEC_FILE%
 
 if errorlevel 1 (
