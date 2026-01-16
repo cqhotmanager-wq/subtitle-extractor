@@ -390,7 +390,7 @@ class SubtitleOptimizer:
         segments = sorted(segments, key=lambda x: (x.start, x.end))
         
         # 根据语言类型截断过长字幕
-        # 中文、日文、韩文：>100字符截断为100字符
+        # 中文、日文、韩文：>50字符截断为50字符
         # 其他语言：>300字符截断为300字符
         cjk_languages = ['zh', 'ja', 'ko', 'zh-cn', 'zh-tw', 'zh-hans', 'zh-hant', 'japanese', 'chinese', 'korean']
         is_cjk = False
@@ -401,7 +401,7 @@ class SubtitleOptimizer:
             is_cjk = any(lang in language_lower for lang in cjk_languages)
             detected_language = language
         
-        max_length = 100 if is_cjk else 300
+        max_length = 50 if is_cjk else 300
         lang_desc = "中文/日文/韩文" if is_cjk else "其他语言"
         
         self.logger.info(f"字幕长度限制: {lang_desc}，最大长度={max_length}字符（检测语言: {detected_language}）")
@@ -463,7 +463,7 @@ class SubtitleOptimizer:
         """
         优化字幕时间轴
         
-        1. 根据语言截断过长字幕（中文/日文/韩文>30字符，其他>300字符）
+        1. 根据语言截断过长字幕（中文/日文/韩文>50字符，其他>300字符）
         2. 修正首尾截断（padding）
         3. 限制最短/最长显示时间
         4. 合并过短间隔
@@ -484,7 +484,7 @@ class SubtitleOptimizer:
         segments = sorted(segments, key=lambda x: (x.start, x.end))
         
         # 0. 根据语言类型截断过长字幕
-        # 中文、日文、韩文：>100字符截断为100字符（注意双字节字符，要成对截取）
+        # 中文、日文、韩文：>50字符截断为50字符（注意双字节字符，要成对截取）
         # 其他语言：>300字符截断为300字符
         cjk_languages = ['zh', 'ja', 'ko', 'zh-cn', 'zh-tw', 'zh-hans', 'zh-hant', 'japanese', 'chinese', 'korean']
         is_cjk = False
@@ -495,7 +495,7 @@ class SubtitleOptimizer:
             is_cjk = any(lang in language_lower for lang in cjk_languages)
             detected_language = language
         
-        max_length = 100 if is_cjk else 300
+        max_length = 50 if is_cjk else 300
         lang_desc = "中文/日文/韩文" if is_cjk else "其他语言"
         
         self.logger.info(f"字幕长度限制: {lang_desc}，最大长度={max_length}字符（检测语言: {detected_language}）")
