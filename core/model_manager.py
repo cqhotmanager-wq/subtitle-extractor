@@ -3,8 +3,34 @@
 统一管理所有模型的下载和存储位置
 """
 import os
+import sys
 from pathlib import Path
 from typing import Optional
+
+
+def _get_base_dir() -> Path:
+    """
+    获取基础目录（模型和日志的根目录）
+    在打包后的应用中，使用当前运行目录；否则使用项目根目录
+    """
+    # 检测是否是打包后的应用
+    is_frozen = getattr(sys, 'frozen', False) or hasattr(sys, '_MEIPASS')
+    
+    if is_frozen:
+        # 打包后的应用：使用当前运行目录（可执行文件所在目录）
+        # sys.executable 是可执行文件的路径
+        if hasattr(sys, '_MEIPASS'):
+            # PyInstaller 临时目录，使用可执行文件所在目录
+            exe_path = Path(sys.executable)
+            base_dir = exe_path.parent
+        else:
+            # 其他打包方式，使用当前工作目录
+            base_dir = Path.cwd()
+    else:
+        # 开发模式：使用项目根目录
+        base_dir = Path(__file__).parent.parent
+    
+    return base_dir
 
 
 class ModelManager:
@@ -15,12 +41,14 @@ class ModelManager:
         初始化模型管理器
         
         Args:
-            models_dir: 模型目录路径，如果为 None 则使用项目根目录下的 models 目录
+            models_dir: 模型目录路径，如果为 None 则自动选择：
+                       - 打包模式：使用当前运行目录下的 models 目录
+                       - 开发模式：使用项目根目录下的 models 目录
         """
         if models_dir is None:
-            # 获取项目根目录
-            project_root = Path(__file__).parent.parent
-            self.models_dir = project_root / "models"
+            # 使用自动检测的基础目录
+            base_dir = _get_base_dir()
+            self.models_dir = base_dir / "models"
         else:
             self.models_dir = Path(models_dir)
         

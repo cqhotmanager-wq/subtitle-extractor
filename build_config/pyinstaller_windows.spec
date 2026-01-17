@@ -28,10 +28,42 @@ if not main_py.exists():
         raise FileNotFoundError(f"Cannot find main.py. Checked: {project_root / 'main.py'}, {cwd / 'main.py'}")
 
 # Data files to include
-datas = [
-    # Add any data files here if needed
-    # (str(project_root / 'data'), 'data'),
-]
+datas = []
+
+# Try to find and include Whisper assets
+try:
+    import whisper
+    import os
+    whisper_path = os.path.dirname(whisper.__file__)
+    whisper_assets = os.path.join(whisper_path, 'assets')
+    if os.path.exists(whisper_assets):
+        # Include whisper assets directory
+        datas.append((whisper_assets, 'whisper/assets'))
+        print(f"Found Whisper assets at: {whisper_assets}")
+    else:
+        print(f"Warning: Whisper assets directory not found at: {whisper_assets}")
+except ImportError:
+    print("Warning: whisper module not found, assets will not be included")
+    print("  Make sure to install whisper before building: pip install openai-whisper")
+except Exception as e:
+    print(f"Warning: Error finding Whisper assets: {e}")
+
+# Include PySide6 Qt plugins (required for QFileDialog to work properly)
+try:
+    import PySide6
+    import os
+    pyside6_path = os.path.dirname(PySide6.__file__)
+    plugins_path = os.path.join(pyside6_path, 'plugins')
+    if os.path.exists(plugins_path):
+        # Include Qt plugins directory
+        datas.append((plugins_path, 'PySide6/plugins'))
+        print(f"Found PySide6 plugins at: {plugins_path}")
+    else:
+        print(f"Warning: PySide6 plugins directory not found at: {plugins_path}")
+except ImportError:
+    print("Warning: PySide6 module not found")
+except Exception as e:
+    print(f"Warning: Error finding PySide6 plugins: {e}")
 
 # Hidden imports - packages that PyInstaller can't auto-detect
 hiddenimports = [
@@ -96,6 +128,17 @@ hiddenimports = [
     'PIL',
     'PIL.Image',
     'PIL.ImageTk',
+    
+    # NLTK (required by some transformers/langchain dependencies)
+    'nltk',
+    'nltk.util',
+    'nltk.metrics',
+    'nltk.metrics.scores',
+    'nltk.collocations',
+    
+    # Standard library modules required by PyTorch
+    'unittest',
+    'unittest.mock',
 ]
 
 # Binaries to include (external DLLs, etc.)
@@ -114,8 +157,6 @@ a = Analysis(
         'matplotlib',
         'tkinter',
         'test',
-        'unittest',
-        'pydoc',
         'xmlrpc',
         'distutils',
     ],

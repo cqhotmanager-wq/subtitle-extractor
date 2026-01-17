@@ -4,6 +4,7 @@ Whisper 广播级识别模块
 """
 from typing import List, Optional, Dict, Any
 from dataclasses import dataclass
+from pathlib import Path
 import torch
 import os
 from core.model_manager import get_model_manager
@@ -23,7 +24,8 @@ class WhisperXEngine:
     
     def __init__(self, model_size: str = "large-v3", device: str = "auto",
                  language: Optional[str] = None, compute_type: str = "auto",
-                 align_model: str = "WAV2VEC2_ASR_LARGE_LV60K_960H"):
+                 align_model: str = "WAV2VEC2_ASR_LARGE_LV60K_960H",
+                 progress_callback: Optional[callable] = None):
         """
         初始化 Whisper 引擎
         
@@ -33,11 +35,13 @@ class WhisperXEngine:
             language: 语言代码 (None=自动检测)
             compute_type: 计算类型（whisper库不使用此参数，保留以兼容接口）
             align_model: 对齐模型名称（whisper库不使用此参数，保留以兼容接口）
+            progress_callback: 进度回调函数，接收 (message: str, percentage: int) 参数
         """
         self.model_size = model_size
         self.language = language
         self.compute_type = compute_type
         self.align_model = align_model
+        self.progress_callback = progress_callback
         
         # 自动检测设备
         if device == "auto":
@@ -56,6 +60,27 @@ class WhisperXEngine:
         """加载 Whisper 模型"""
         try:
             import whisper
+            import sys
+            import io
+            import os
+            
+            # 在打包后的应用中，确保 whisper 能找到 assets 文件
+            is_frozen = getattr(sys, 'frozen', False) or hasattr(sys, '_MEIPASS')
+            if is_frozen and hasattr(sys, '_MEIPASS'):
+                # PyInstaller 临时目录
+                meipass = Path(sys._MEIPASS)
+                whisper_assets = meipass / 'whisper' / 'assets'
+                if whisper_assets.exists():
+                    # 确保 whisper 模块能找到 assets
+                    # 通过设置 __file__ 属性或使用资源路径
+                    try:
+                        # 尝试设置 whisper 模块的路径
+                        whisper_module_path = meipass / 'whisper'
+                        if whisper_module_path.exists():
+                            # 这应该已经通过 PyInstaller 正确设置了
+                            pass
+                    except Exception:
+                        pass
             
             # 获取模型管理器
             model_manager = get_model_manager()
@@ -63,10 +88,16 @@ class WhisperXEngine:
             # 检查模型是否已存在
             model_exists = model_manager.whisper_model_exists(self.model_size)
             if model_exists:
-                print(f"✓ 发现已存在的模型: {self.model_size}")
+                msg = f"✓ 发现已存在的模型: {self.model_size}"
+                print(msg)
+                if self.progress_callback:
+                    self.progress_callback(msg, -1)  # -1 表示不更新进度条
                 print(f"  模型路径: {model_manager.get_whisper_model_path(self.model_size)}")
             else:
-                print(f"正在下载模型: {self.model_size}...")
+                msg = f"模型 {self.model_size} 不存在，正在下载，请稍候..."
+                print(msg)
+                if self.progress_callback:
+                    self.progress_callback(msg, -1)  # -1 表示不更新进度条
                 print(f"  保存到: {model_manager.get_whisper_dir()}")
             
             # 确保设备设置正确（防止 CUDA 不可用时仍尝试使用 CUDA）
@@ -75,6 +106,148 @@ class WhisperXEngine:
                 print("警告: CUDA 不可用，强制使用 CPU 加载模型")
                 actual_device = "cpu"
                 self.device = "cpu"  # 更新设备设置
+            
+            # 在打包后的 GUI 应用中，修复 tqdm 进度条以避免 stdout/stderr 问题
+            # 检测是否是打包后的应用
+            is_frozen = getattr(sys, 'frozen', False) or hasattr(sys, '_MEIPASS')
+            
+            # 保存原始的 stdout/stderr
+            original_stdout = sys.stdout
+            original_stderr = sys.stderr
+            
+            # 临时修复 stdout/stderr 和 tqdm
+            if is_frozen:
+                # 如果 stdout/stderr 是 None，创建虚拟的写入对象
+                if sys.stdout is None:
+                    class DummyWriter:
+                        def write(self, s):
+                            pass
+                        def flush(self):
+                            pass
+                    sys.stdout = DummyWriter()
+                if sys.stderr is None:
+                    class DummyWriter:
+                        def write(self, s):
+                            pass
+                        def flush(self):
+                            pass
+                    sys.stderr = DummyWriter()
+                
+                # 如果提供了进度回调，使用自定义 tqdm 来显示进度
+                if self.progress_callback:
+                    try:
+                        import tqdm
+                        from tqdm import tqdm as original_tqdm
+                        
+                        # 保存原始的 tqdm
+                        _original_tqdm = original_tqdm
+                        progress_callback = self.progress_callback
+                        model_size = self.model_size
+                        
+                        # 创建包装类
+                        class ProgressTqdm:
+                            def __init__(self, *args, **kwargs):
+                                # 保存原始参数
+                                self._total = kwargs.get('total', 100)
+                                self._n = 0
+                                self._desc = kwargs.get('desc', '')
+                                self._unit_scale = kwargs.get('unit_scale', False)
+                                
+                                # 创建内部 tqdm（禁用显示）
+                                kwargs['disable'] = True
+                                kwargs['file'] = io.StringIO()  # 重定向到虚拟文件
+                                self._tqdm = _original_tqdm(*args, **kwargs)
+                                
+                            def update(self, n=1):
+                                result = self._tqdm.update(n)
+                                self._n = self._tqdm.n
+                                
+                                # 更新进度
+                                if self._total and self._total > 0:
+                                    percentage = min(int((self._n / self._total) * 100), 95)
+                                    if self._unit_scale:
+                                        # 格式化文件大小
+                                        current = self._format_size(self._n)
+                                        total = self._format_size(self._total)
+                                        message = f"正在下载模型 {model_size}... {current}/{total} ({percentage}%)"
+                                    else:
+                                        message = f"正在下载模型 {model_size}... {self._n}/{self._total} ({percentage}%)"
+                                    progress_callback(message, -1)  # -1 表示不更新总体进度条
+                                
+                                return result
+                            
+                            def _format_size(self, size):
+                                """格式化文件大小"""
+                                for unit in ['B', 'KB', 'MB', 'GB']:
+                                    if size < 1024.0:
+                                        return f"{size:.1f} {unit}"
+                                    size /= 1024.0
+                                return f"{size:.1f} TB"
+                            
+                            def close(self):
+                                return self._tqdm.close()
+                            
+                            def __enter__(self):
+                                self._tqdm.__enter__()
+                                return self
+                            
+                            def __exit__(self, *args):
+                                return self._tqdm.__exit__(*args)
+                            
+                            def __iter__(self):
+                                return iter(self._tqdm)
+                            
+                            def __next__(self):
+                                return next(self._tqdm)
+                            
+                            # 代理其他属性和方法
+                            def __getattr__(self, name):
+                                return getattr(self._tqdm, name)
+                        
+                        # 替换 tqdm 函数
+                        def patched_tqdm(*args, **kwargs):
+                            desc = str(kwargs.get('desc', '')).lower()
+                            # 检查是否是下载操作
+                            if any(keyword in desc for keyword in ['download', 'downloading', 'fetching', 'model']):
+                                return ProgressTqdm(*args, **kwargs)
+                            else:
+                                # 非下载操作，禁用显示
+                                kwargs['disable'] = True
+                                return _original_tqdm(*args, **kwargs)
+                        
+                        # 替换 tqdm 模块中的 tqdm
+                        tqdm.tqdm = patched_tqdm
+                        # 也替换直接导入的
+                        import sys
+                        if 'tqdm.tqdm' in sys.modules:
+                            sys.modules['tqdm.tqdm'] = patched_tqdm
+                        
+                    except Exception as e:
+                        # 如果失败，至少禁用默认的 tqdm
+                        try:
+                            import tqdm
+                            from tqdm import tqdm as tqdm_module
+                            original_tqdm_init = tqdm_module.__init__
+                            def silent_tqdm_init(self, *args, **kwargs):
+                                kwargs['disable'] = True
+                                return original_tqdm_init(self, *args, **kwargs)
+                            tqdm_module.__init__ = silent_tqdm_init
+                        except:
+                            pass
+                else:
+                    # 没有进度回调时，禁用 tqdm 的显示
+                    try:
+                        import tqdm
+                        from tqdm import tqdm as tqdm_module
+                        original_tqdm_init = tqdm_module.__init__
+                        
+                        def patched_tqdm_init(self, *args, **kwargs):
+                            kwargs['disable'] = True  # 强制禁用进度条
+                            return original_tqdm_init(self, *args, **kwargs)
+                        
+                        tqdm_module.__init__ = patched_tqdm_init
+                    except (ImportError, AttributeError):
+                        pass
             
             # 加载 Whisper 模型
             # 使用 download_root 参数指定模型下载目录
@@ -102,9 +275,17 @@ class WhisperXEngine:
                         raise
                 else:
                     raise
+            finally:
+                # 恢复 stdout/stderr（如果被修改了）
+                if is_frozen:
+                    sys.stdout = original_stdout
+                    sys.stderr = original_stderr
             
             # 打印设备信息
-            print(f"✓ Whisper 模型已加载: {self.model_size}")
+            msg = f"✓ Whisper 模型已加载: {self.model_size}"
+            print(msg)
+            if self.progress_callback:
+                self.progress_callback(msg, -1)  # -1 表示不更新总体进度条
             print(f"  设备: {self.device.upper()}")
             if self.device == "cuda" and torch.cuda.is_available():
                 gpu_name = torch.cuda.get_device_name(0)
@@ -315,6 +496,7 @@ class WhisperXEngine:
             
             # 转换为字幕片段列表，并进行智能分割
             aligned_segments = []
+            print("\n识别结果:")
             for segment in segments:
                 # 提取词级时间戳（如果可用）
                 words = []
@@ -329,10 +511,16 @@ class WhisperXEngine:
                 start = segment["start"]
                 end = segment["end"]
                 
+                # 格式化时间戳为 [HH:MM:SS.mmm --> HH:MM:SS.mmm] 格式
+                start_str = self._format_timestamp(start)
+                end_str = self._format_timestamp(end)
+                print(f"[{start_str} --> {end_str}] {text}")
+                
                 # 智能分割：利用词级时间戳进行更精确的分割
                 split_segments = self._split_segment_with_words(text, words, start, end)
                 aligned_segments.extend(split_segments)
             
+            print(f"\n共识别 {len(aligned_segments)} 个字幕片段\n")
             return aligned_segments
             
         except Exception as e:
@@ -436,6 +624,26 @@ class WhisperXEngine:
         
         # 不需要分割，返回原segment
         return [AlignedSegment(start=start, end=end, text=text, words=words)]
+    
+    def _format_timestamp(self, seconds: float) -> str:
+        """
+        格式化时间戳为 [HH:MM:SS.mmm] 格式
+        
+        Args:
+            seconds: 秒数
+            
+        Returns:
+            格式化的时间字符串，如 "00:00.000" 或 "01:23.456"
+        """
+        hours = int(seconds // 3600)
+        minutes = int((seconds % 3600) // 60)
+        secs = int(seconds % 60)
+        millis = int((seconds % 1) * 1000)
+        
+        if hours > 0:
+            return f"{hours:02d}:{minutes:02d}:{secs:02d}.{millis:03d}"
+        else:
+            return f"{minutes:02d}:{secs:02d}.{millis:03d}"
     
     def get_model_info(self) -> Dict[str, Any]:
         """获取模型信息"""

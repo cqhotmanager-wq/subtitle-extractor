@@ -160,12 +160,80 @@ class VideoInfoCard(QFrame):
         return f"{bytes_size:.2f} TB"
 
 
+class LogRedirector:
+    """日志重定向器，将 stdout/stderr 重定向到 UI 日志窗口"""
+    
+    def __init__(self, log_callback):
+        """
+        初始化日志重定向器
+        
+        Args:
+            log_callback: 日志回调函数，接收消息字符串
+        """
+        self.log_callback = log_callback
+        self.original_stdout = None
+        self.original_stderr = None
+    
+    def start(self):
+        """开始重定向"""
+        import sys
+        
+        self.original_stdout = sys.stdout
+        self.original_stderr = sys.stderr
+        
+        # 创建自定义写入类
+        class LogWriter:
+            def __init__(self, callback, original_stream):
+                self.callback = callback
+                self.original_stream = original_stream
+                self.buffer = []
+            
+            def write(self, text):
+                if text.strip():  # 忽略空行
+                    # 将文本添加到缓冲区
+                    self.buffer.append(text)
+                    # 如果遇到换行符，处理完整的行
+                    if '\n' in text:
+                        full_line = ''.join(self.buffer).rstrip()
+                        if full_line:
+                            self.callback(full_line)
+                        self.buffer = []
+                # 同时写入原始流（如果存在）
+                if self.original_stream:
+                    self.original_stream.write(text)
+                return len(text)
+            
+            def flush(self):
+                # 处理缓冲区中剩余的内容
+                if self.buffer:
+                    full_line = ''.join(self.buffer).rstrip()
+                    if full_line:
+                        self.callback(full_line)
+                    self.buffer = []
+                if self.original_stream:
+                    self.original_stream.flush()
+            
+            def isatty(self):
+                return False
+        
+        sys.stdout = LogWriter(self.log_callback, self.original_stdout)
+        sys.stderr = LogWriter(self.log_callback, self.original_stderr)
+    
+    def stop(self):
+        """停止重定向"""
+        import sys
+        if self.original_stdout:
+            sys.stdout = self.original_stdout
+        if self.original_stderr:
+            sys.stderr = self.original_stderr
+
+
 class MainWindow(QMainWindow):
     """主窗口"""
     
     def __init__(self):
         super().__init__()
-        self.logger = get_logger()
+        # 延迟初始化非关键组件，先显示窗口
         self.video_path = None
         self.video_info = None
         self.worker = None
@@ -174,9 +242,25 @@ class MainWindow(QMainWindow):
         self.current_subtitles = []  # 当前加载的字幕
         self.translated_subtitles = []  # 翻译后的字幕
         self.current_subtitle_path = None  # 当前字幕文件路径
-        self.config_manager = get_config_manager()
+        self.log_redirector = None
+        
+        # 先创建 UI（快速显示窗口）
         self.setup_ui()
+        
+        # 使用 QTimer 延迟执行非关键初始化
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(50, self._delayed_init)
+    
+    def _delayed_init(self):
+        """延迟初始化非关键组件"""
+        # 初始化日志和配置管理器（这些操作可能较慢）
+        self.logger = get_logger()
+        self.config_manager = get_config_manager()
         self.logger.info("应用程序启动")
+        
+        # 启动日志重定向
+        self.log_redirector = LogRedirector(self.log)
+        self.log_redirector.start()
     
     def setup_ui(self):
         """设置UI"""
@@ -460,10 +544,10 @@ class MainWindow(QMainWindow):
         # 源语言选择
         lang_layout.addWidget(QLabel("源语言:"))
         self.translate_src_lang = QComboBox()
-        # 加载NLLB支持的语言
-        from core.local_translator import LocalTranslator
-        supported_languages = list(LocalTranslator.get_supported_languages().keys())
-        self.translate_src_lang.addItems(supported_languages)
+        # 延迟加载语言列表（避免启动时加载重库）
+        # 先添加常用语言，完整列表在首次使用时加载
+        common_languages = ["中文简体", "中文繁体", "英文", "日文", "韩文", "法文", "德文", "西班牙文"]
+        self.translate_src_lang.addItems(common_languages)
         self.translate_src_lang.setCurrentText("中文简体")  # 默认中文简体
         self.translate_src_lang.setMinimumWidth(150)  # 设置最小宽度
         lang_layout.addWidget(self.translate_src_lang)
@@ -474,10 +558,17 @@ class MainWindow(QMainWindow):
         # 目标语言选择
         lang_layout.addWidget(QLabel("目标语言:"))
         self.translate_target_lang = QComboBox()
-        self.translate_target_lang.addItems(supported_languages)
+        self.translate_target_lang.addItems(common_languages)
         self.translate_target_lang.setCurrentText("英文")  # 默认英文
         self.translate_target_lang.setMinimumWidth(150)  # 设置最小宽度
         lang_layout.addWidget(self.translate_target_lang)
+        
+        # 标记语言列表是否已完整加载
+        self._languages_fully_loaded = False
+        
+        # 延迟加载完整语言列表（在首次打开翻译选项卡时）
+        self.translate_src_lang.activated.connect(self._ensure_full_language_list)
+        self.translate_target_lang.activated.connect(self._ensure_full_language_list)
         
         # 添加提示标签
         lang_hint = QLabel("（请从下拉框中选择目标语言）")
@@ -597,6 +688,7 @@ class MainWindow(QMainWindow):
     
     def select_video(self):
         """选择视频文件"""
+        # 使用原生Windows文件对话框
         file_path, _ = QFileDialog.getOpenFileName(
             self,
             "选择视频文件",
@@ -606,22 +698,70 @@ class MainWindow(QMainWindow):
         
         if file_path:
             self.video_path = file_path
-            self.load_video_info()
             self.start_btn.setEnabled(True)
-            self.log(f"已选择视频: {file_path}")
+            # 使用QTimer延迟执行日志和视频信息加载，避免阻塞
+            from PySide6.QtCore import QTimer
+            def delayed_after_select():
+                self.log(f"已选择视频: {file_path}")
+                # 异步加载视频信息，避免阻塞 UI
+                self.load_video_info_async()
+            QTimer.singleShot(10, delayed_after_select)
     
-    def load_video_info(self):
-        """加载视频信息"""
+    def load_video_info_async(self):
+        """异步加载视频信息（避免阻塞 UI）"""
         if not self.video_path:
             return
         
-        try:
-            from core.extractor import AudioExtractor
-            extractor = AudioExtractor()
-            self.video_info = extractor.get_video_info(self.video_path)
-            self.video_info_card.set_video_info(self.video_path, self.video_info)
-        except Exception as e:
-            self.log(f"加载视频信息失败: {e}")
+        # 先显示基本信息
+        video_name = Path(self.video_path).name
+        self.video_info_card.title_label.setText(f"📹 {video_name}")
+        self.video_info_card.info_label.setText("正在加载视频信息...")
+        
+        # 创建后台线程加载视频信息
+        from PySide6.QtCore import QThread, Signal
+        
+        class VideoInfoLoader(QThread):
+            info_loaded = Signal(dict)
+            error_occurred = Signal(str)
+            
+            def __init__(self, video_path):
+                super().__init__()
+                self.video_path = video_path
+            
+            def run(self):
+                try:
+                    from core.extractor import AudioExtractor
+                    extractor = AudioExtractor()
+                    video_info = extractor.get_video_info(self.video_path)
+                    self.info_loaded.emit(video_info)
+                except Exception as e:
+                    self.error_occurred.emit(str(e))
+        
+        # 创建并启动加载线程
+        self.video_info_loader = VideoInfoLoader(self.video_path)
+        self.video_info_loader.info_loaded.connect(self._on_video_info_loaded)
+        self.video_info_loader.error_occurred.connect(self._on_video_info_error)
+        self.video_info_loader.start()
+    
+    def _on_video_info_loaded(self, video_info):
+        """视频信息加载完成回调"""
+        self.video_info = video_info
+        self.video_info_card.set_video_info(self.video_path, self.video_info)
+        self.video_info_loader = None
+    
+    def _on_video_info_error(self, error_msg):
+        """视频信息加载失败回调"""
+        self.log(f"加载视频信息失败: {error_msg}")
+        # 显示基本信息
+        video_name = Path(self.video_path).name
+        self.video_info_card.title_label.setText(f"📹 {video_name}")
+        self.video_info_card.info_label.setText(f"无法加载详细信息: {error_msg}")
+        self.video_info_loader = None
+    
+    def load_video_info(self):
+        """加载视频信息（同步版本，已废弃，使用 load_video_info_async）"""
+        # 为了兼容性保留，但实际调用 load_video_info_async
+        self.load_video_info_async()
     
     def start_processing(self):
         """开始处理"""
@@ -670,9 +810,16 @@ class MainWindow(QMainWindow):
     
     def update_progress(self, message: str, percentage: int):
         """更新进度"""
-        self.status_label.setText(message)
-        self.progress_bar.setValue(percentage)
-        self.log(message)
+        # percentage == -1 表示不更新进度条（用于模型下载等独立进度）
+        if percentage == -1:
+            # 只更新状态标签和日志，不更新进度条
+            self.status_label.setText(message)
+            self.log(message)
+        else:
+            # 正常更新进度条和状态
+            self.status_label.setText(message)
+            self.progress_bar.setValue(percentage)
+            self.log(message)
     
     def on_finished(self, success: bool, message: str, output_path: str):
         """处理完成"""
@@ -772,6 +919,9 @@ class MainWindow(QMainWindow):
             subtitles: 字幕列表
         """
         try:
+            # 确保语言列表已完整加载
+            self._ensure_full_language_list()
+            
             detector = LanguageDetector()
             detected_lang = detector.detect_from_subtitles(subtitles)
             
@@ -782,15 +932,19 @@ class MainWindow(QMainWindow):
                 
                 if detected_lang in available_languages:
                     self.translate_src_lang.setCurrentText(detected_lang)
-                    self.logger.info(f"自动检测到源语言: {detected_lang}")
+                    if hasattr(self, 'logger'):
+                        self.logger.info(f"自动检测到源语言: {detected_lang}")
                     # 使用非阻塞方式提示用户
                     self.log(f"✓ 自动检测到字幕语言: {detected_lang}，源语言已自动设置")
                 else:
-                    self.logger.warning(f"检测到语言 {detected_lang} 不在支持的语言列表中")
+                    if hasattr(self, 'logger'):
+                        self.logger.warning(f"检测到语言 {detected_lang} 不在支持的语言列表中")
             else:
-                self.logger.info("无法自动检测字幕语言，请手动选择源语言")
+                if hasattr(self, 'logger'):
+                    self.logger.info("无法自动检测字幕语言，请手动选择源语言")
         except Exception as e:
-            self.logger.warning(f"语言检测失败: {e}，请手动选择源语言")
+            if hasattr(self, 'logger'):
+                self.logger.warning(f"语言检测失败: {e}，请手动选择源语言")
     
     def _load_subtitles_to_table(self, table: QTableWidget, subtitles: List[SubtitleItem]):
         """加载字幕到表格"""
@@ -1065,9 +1219,13 @@ class MainWindow(QMainWindow):
     
     def translate_subtitles_tab(self):
         """在翻译选项卡中翻译字幕"""
+        # 确保语言列表已完整加载
+        self._ensure_full_language_list()
+        
         if not self.current_subtitles:
             QMessageBox.warning(self, "错误", "请先加载字幕文件")
-            self.logger.warning("翻译失败: 未加载字幕文件")
+            if hasattr(self, 'logger'):
+                self.logger.warning("翻译失败: 未加载字幕文件")
             return
         
         # 获取翻译模式
@@ -1080,7 +1238,8 @@ class MainWindow(QMainWindow):
         # 验证语言选择
         if not src_language or not target_language:
             QMessageBox.warning(self, "错误", "请选择源语言和目标语言")
-            self.logger.warning("翻译失败: 未选择语言")
+            if hasattr(self, 'logger'):
+                self.logger.warning("翻译失败: 未选择语言")
             return
         
         if src_language == target_language:
@@ -1101,7 +1260,8 @@ class MainWindow(QMainWindow):
         if translate_mode == "online":
             if not llm_config.get("api_key"):
                 QMessageBox.warning(self, "错误", "请先在菜单中配置LLM API密钥")
-                self.logger.warning("翻译失败: 未配置LLM API密钥")
+                if hasattr(self, 'logger'):
+                    self.logger.warning("翻译失败: 未配置LLM API密钥")
                 return
         
         # 禁用开始翻译按钮，启用停止翻译按钮
@@ -1109,10 +1269,11 @@ class MainWindow(QMainWindow):
         self.translate_btn_tab.setText("翻译中...")
         self.stop_translate_btn.setEnabled(True)
         
-        self.logger.info(f"用户请求翻译字幕")
-        self.logger.info(f"  翻译模式: {translate_mode}")
-        self.logger.info(f"  源语言: {src_language}")
-        self.logger.info(f"  目标语言: {target_language}")
+        if hasattr(self, 'logger'):
+            self.logger.info(f"用户请求翻译字幕")
+            self.logger.info(f"  翻译模式: {translate_mode}")
+            self.logger.info(f"  源语言: {src_language}")
+            self.logger.info(f"  目标语言: {target_language}")
         
         # 创建翻译工作线程
         self.translator_worker = TranslatorWorker(
@@ -1136,12 +1297,14 @@ class MainWindow(QMainWindow):
     def stop_translation(self):
         """停止翻译"""
         if self.translator_worker and self.translator_worker.isRunning():
-            self.logger.info("用户请求停止翻译")
+            if hasattr(self, 'logger'):
+                self.logger.info("用户请求停止翻译")
             self.translator_worker.stop()
             # 等待线程结束（最多等待2秒）
             if not self.translator_worker.wait(2000):
                 # 如果等待超时，强制终止线程
-                self.logger.warning("翻译线程未在2秒内停止，强制终止")
+                if hasattr(self, 'logger'):
+                    self.logger.warning("翻译线程未在2秒内停止，强制终止")
                 self.translator_worker.terminate()
                 self.translator_worker.wait()
             
@@ -1168,7 +1331,8 @@ class MainWindow(QMainWindow):
             # 启用保存菜单项
             self.save_translated_action.setEnabled(True)
             
-            self.logger.info(f"翻译成功完成，共 {len(translated)} 条字幕")
+            if hasattr(self, 'logger'):
+                self.logger.info(f"翻译成功完成，共 {len(translated)} 条字幕")
             self.log("翻译完成！")
             QMessageBox.information(self, "成功", "翻译完成！")
         else:
@@ -1177,11 +1341,13 @@ class MainWindow(QMainWindow):
                 self.translated_subtitles = translated
                 self._load_subtitles_to_table(self.translated_subtitle_table, translated)
                 self.save_translated_action.setEnabled(True)
-                self.logger.info(f"翻译已停止，已保存 {len(translated)} 条已翻译的字幕")
+                if hasattr(self, 'logger'):
+                    self.logger.info(f"翻译已停止，已保存 {len(translated)} 条已翻译的字幕")
                 self.log(f"翻译已停止，已完成 {len(translated)}/{len(self.current_subtitles)} 条字幕")
                 QMessageBox.information(self, "提示", f"翻译已停止\n已完成 {len(translated)}/{len(self.current_subtitles)} 条字幕的翻译")
             else:
-                self.logger.error(f"翻译失败: {error_message}")
+                if hasattr(self, 'logger'):
+                    self.logger.error(f"翻译失败: {error_message}")
                 self.log(f"翻译失败: {error_message}")
                 QMessageBox.critical(self, "错误", f"翻译失败: {error_message}")
     
@@ -1260,8 +1426,41 @@ class MainWindow(QMainWindow):
         """处理错误"""
         self.log(f"错误: {error_message}")
     
+    def _ensure_full_language_list(self):
+        """确保语言列表已完整加载（延迟加载，避免启动时加载重库）"""
+        if self._languages_fully_loaded:
+            return
+        
+        try:
+            from core.local_translator import LocalTranslator
+            supported_languages = list(LocalTranslator.get_supported_languages().keys())
+            
+            # 更新语言下拉框
+            current_src = self.translate_src_lang.currentText()
+            current_target = self.translate_target_lang.currentText()
+            
+            self.translate_src_lang.clear()
+            self.translate_src_lang.addItems(supported_languages)
+            if current_src in supported_languages:
+                self.translate_src_lang.setCurrentText(current_src)
+            else:
+                self.translate_src_lang.setCurrentText("中文简体")
+            
+            self.translate_target_lang.clear()
+            self.translate_target_lang.addItems(supported_languages)
+            if current_target in supported_languages:
+                self.translate_target_lang.setCurrentText(current_target)
+            else:
+                self.translate_target_lang.setCurrentText("英文")
+            
+            self._languages_fully_loaded = True
+        except Exception as e:
+            # 如果加载失败，至少保持常用语言列表可用
+            pass
+    
     def log(self, message: str):
         """添加日志（同时输出到UI和文件）"""
         self.log_text.append(message)
-        self.logger.info(message)
+        if hasattr(self, 'logger'):
+            self.logger.info(message)
 

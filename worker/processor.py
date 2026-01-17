@@ -294,12 +294,17 @@ class SubtitleProcessorWorker(QThread):
         language = self.config.get("language")
         initial_prompt = self.config.get("initial_prompt")
         
+        # 定义进度回调函数
+        def progress_callback(message: str, percentage: int):
+            self.progress_updated.emit(message, percentage)
+        
         # Whisper 模式（广播级）
         engine = WhisperXEngine(
             model_size=model_size,
             device=device,
             language=language,
-            compute_type="auto"
+            compute_type="auto",
+            progress_callback=progress_callback
         )
         segments = engine.transcribe(
             audio_path,
