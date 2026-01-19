@@ -41,12 +41,41 @@ class ConfigManager:
         """加载配置文件"""
         if self.config_path.exists():
             try:
+                # 验证文件大小，防止DoS攻击
+                file_size = self.config_path.stat().st_size
+                if file_size > 1024 * 1024:  # 限制配置文件大小不超过1MB
+                    print(f"配置文件过大 ({file_size} 字节)，使用默认配置")
+                    return self.default_config.copy()
+                
                 with open(self.config_path, 'r', encoding='utf-8') as f:
                     config = json.load(f)
+                    # 验证配置结构
+                    if not isinstance(config, dict):
+                        print("配置文件格式错误，使用默认配置")
+                        return self.default_config.copy()
+                    
                     # 合并默认配置，确保所有字段都存在
                     merged_config = self.default_config.copy()
                     merged_config.update(config)
+                    
+                    # 验证关键字段类型
+                    if "llm" in merged_config and isinstance(merged_config["llm"], dict):
+                        llm_config = merged_config["llm"]
+                        # 确保temperature是数字且在合理范围内
+                        if "temperature" in llm_config:
+                            try:
+                                temp = float(llm_config["temperature"])
+                                if temp < 0 or temp > 2:
+                                    llm_config["temperature"] = 0.3
+                                else:
+                                    llm_config["temperature"] = temp
+                            except (ValueError, TypeError):
+                                llm_config["temperature"] = 0.3
+                    
                     return merged_config
+            except json.JSONDecodeError as e:
+                print(f"配置文件JSON格式错误: {e}，使用默认配置")
+                return self.default_config.copy()
             except Exception as e:
                 print(f"加载配置失败: {e}，使用默认配置")
                 return self.default_config.copy()

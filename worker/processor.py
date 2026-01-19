@@ -49,6 +49,8 @@ class SubtitleProcessorWorker(QThread):
         self.config = config
         self.temp_files = []  # 临时文件列表，用于清理
         self.logger = get_logger()
+        # 复用AudioExtractor实例，避免重复创建
+        self.extractor = AudioExtractor()
     
     def run(self):
         """执行处理任务"""
@@ -68,9 +70,9 @@ class SubtitleProcessorWorker(QThread):
                 audio_path = self._extract_audio_for_recognition()
             
             # 验证音频文件
-            import os
-            if os.path.exists(audio_path):
-                file_size = os.path.getsize(audio_path)
+            audio_path_obj = Path(audio_path)
+            if audio_path_obj.exists():
+                file_size = audio_path_obj.stat().st_size
                 self.progress_updated.emit(f"音频提取完成，文件大小: {file_size / 1024 / 1024:.2f} MB", 15)
                 self.logger.info(f"音频提取完成: {audio_path}, 大小: {file_size / 1024 / 1024:.2f} MB")
             else:
@@ -95,10 +97,8 @@ class SubtitleProcessorWorker(QThread):
             self.step_changed.emit("transcribing")
             self.progress_updated.emit("正在进行语音识别...", 40)
             
-            # 获取视频时长用于验证
-            from core.extractor import AudioExtractor
-            extractor = AudioExtractor()
-            video_info = extractor.get_video_info(self.config["video_path"])
+            # 获取视频时长用于验证（复用extractor实例）
+            video_info = self.extractor.get_video_info(self.config["video_path"])
             video_duration = video_info.get("duration", 0)
             
             segments = self._transcribe(audio_path)
@@ -144,18 +144,16 @@ class SubtitleProcessorWorker(QThread):
     
     def _extract_audio_for_separation(self) -> str:
         """提取高采样率音频用于人声分离（44.1kHz stereo PCM）"""
-        extractor = AudioExtractor()
         video_path = self.config["video_path"]
-        audio_path = extractor.extract_for_separation(video_path)
+        audio_path = self.extractor.extract_for_separation(video_path)
         self.temp_files.append(audio_path)
         self.logger.info(f"提取音频用于分离: {audio_path} (44.1kHz stereo)")
         return audio_path
     
     def _extract_audio_for_recognition(self) -> str:
         """提取音频用于识别（16kHz mono PCM，已归一化）"""
-        extractor = AudioExtractor()
         video_path = self.config["video_path"]
-        audio_path = extractor.extract_for_recognition(video_path)
+        audio_path = self.extractor.extract_for_recognition(video_path)
         self.temp_files.append(audio_path)
         self.logger.info(f"提取音频用于识别: {audio_path} (16kHz mono, 已归一化)")
         return audio_path
@@ -352,12 +350,15 @@ class SubtitleProcessorWorker(QThread):
         output_path = self.config.get("output_path")
         if not output_path:
             video_path = self.config["video_path"]
-            video_name = Path(video_path).stem
-            output_dir = os.path.dirname(video_path)
-            output_path = os.path.join(output_dir, f"{video_name}.srt")
+            video_path_obj = Path(video_path)
+            video_name = video_path_obj.stem
+            output_dir = video_path_obj.parent
+            output_path = str(output_dir / f"{video_name}.srt")
         
-        # 确保输出目录存在
-        os.makedirs(os.path.dirname(output_path), exist_ok=True)
+        # 验证并创建输出路径
+        output_path_obj = Path(output_path).resolve()
+        output_path_obj.parent.mkdir(parents=True, exist_ok=True)
+        output_path = str(output_path_obj)
         
         # 写入SRT
         SubtitleWriter.write_srt(segments, output_path)
@@ -368,8 +369,10 @@ class SubtitleProcessorWorker(QThread):
         """清理临时文件"""
         for file_path in self.temp_files:
             try:
-                if os.path.exists(file_path):
-                    os.remove(file_path)
+                file_path_obj = Path(file_path)
+                if file_path_obj.exists():
+                    file_path_obj.unlink()
             except Exception:
                 pass  # 忽略删除失败
+        self.temp_files.clear()
 

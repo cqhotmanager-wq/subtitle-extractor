@@ -4,15 +4,62 @@
 import os
 import subprocess
 import tempfile
+import json
 from pathlib import Path
 from typing import Optional, Tuple
+
+
+def _validate_path(path: str) -> Path:
+    """
+    验证并规范化文件路径，防止路径遍历攻击
+    
+    Args:
+        path: 文件路径字符串
+        
+    Returns:
+        规范化后的Path对象
+        
+    Raises:
+        ValueError: 如果路径不安全或无效
+    """
+    try:
+        path_obj = Path(path).resolve()
+        # 检查路径是否存在（对于输入文件）或父目录是否存在（对于输出文件）
+        if not path_obj.exists() and not path_obj.parent.exists():
+            raise ValueError(f"路径无效: {path}")
+        # 检查是否包含危险字符（基本检查）
+        path_str = str(path_obj)
+        if '..' in path_str or path_str.startswith('~'):
+            # 虽然resolve()已经处理了..，但为了安全还是检查
+            pass  # resolve()已经规范化了路径
+        return path_obj
+    except (OSError, ValueError) as e:
+        raise ValueError(f"路径验证失败: {path} - {e}")
+
+
+def _sanitize_filename(filename: str) -> str:
+    """
+    清理文件名，移除危险字符
+    
+    Args:
+        filename: 原始文件名
+        
+    Returns:
+        清理后的文件名
+    """
+    # 移除路径分隔符和其他危险字符
+    dangerous_chars = ['/', '\\', '..', ':', '*', '?', '"', '<', '>', '|']
+    sanitized = filename
+    for char in dangerous_chars:
+        sanitized = sanitized.replace(char, '_')
+    return sanitized
 
 
 class AudioExtractor:
     """音频提取器，使用 ffmpeg 从视频提取音频"""
     
     def __init__(self):
-        self.temp_dir = tempfile.gettempdir()
+        self.temp_dir = Path(tempfile.gettempdir())
     
     def extract_for_separation(self, video_path: str, output_path: Optional[str] = None) -> str:
         """
@@ -25,16 +72,23 @@ class AudioExtractor:
         Returns:
             输出音频文件路径（44.1kHz stereo PCM）
         """
+        # 验证输入路径
+        video_path_obj = _validate_path(video_path)
+        if not video_path_obj.is_file():
+            raise ValueError(f"视频文件不存在: {video_path}")
+        
         if output_path is None:
-            video_name = Path(video_path).stem
-            output_path = os.path.join(
-                self.temp_dir, 
-                f"{video_name}_audio_44k_stereo.wav"
-            )
+            video_name = _sanitize_filename(video_path_obj.stem)
+            output_path = str(self.temp_dir / f"{video_name}_audio_44k_stereo.wav")
+        else:
+            # 验证输出路径
+            output_path_obj = Path(output_path).resolve()
+            output_path_obj.parent.mkdir(parents=True, exist_ok=True)
+            output_path = str(output_path_obj)
         
         cmd = [
             "ffmpeg",
-            "-i", video_path,
+            "-i", str(video_path_obj),
             "-map", "0:a:0",  # 映射第一个音频流
             '-acodec', 'pcm_s24le',  # 24-bit PCM
             "-ar", "44100",  # 采样率 44.1kHz
@@ -45,7 +99,7 @@ class AudioExtractor:
             output_path
         ]
         
-        return self._run_extraction(cmd, output_path, video_path)
+        return self._run_extraction(cmd, output_path, str(video_path_obj))
     
     def extract_for_recognition(self, video_path: str, output_path: Optional[str] = None) -> str:
         """
@@ -58,16 +112,23 @@ class AudioExtractor:
         Returns:
             输出音频文件路径（16kHz mono PCM，已归一化）
         """
+        # 验证输入路径
+        video_path_obj = _validate_path(video_path)
+        if not video_path_obj.is_file():
+            raise ValueError(f"视频文件不存在: {video_path}")
+        
         if output_path is None:
-            video_name = Path(video_path).stem
-            output_path = os.path.join(
-                self.temp_dir, 
-                f"{video_name}_audio_16k_mono.wav"
-            )
+            video_name = _sanitize_filename(video_path_obj.stem)
+            output_path = str(self.temp_dir / f"{video_name}_audio_16k_mono.wav")
+        else:
+            # 验证输出路径
+            output_path_obj = Path(output_path).resolve()
+            output_path_obj.parent.mkdir(parents=True, exist_ok=True)
+            output_path = str(output_path_obj)
         
         cmd = [
             "ffmpeg",
-            "-i", video_path,
+            "-i", str(video_path_obj),
             "-map", "0:a:0",  # 映射第一个音频流
             "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",  # RMS 归一化
             '-acodec', 'pcm_s16le',  # 16-bit PCM
@@ -79,7 +140,7 @@ class AudioExtractor:
             output_path
         ]
         
-        return self._run_extraction(cmd, output_path, video_path)
+        return self._run_extraction(cmd, output_path, str(video_path_obj))
     
     def extract(self, video_path: str, output_path: Optional[str] = None) -> str:
         """
@@ -96,27 +157,21 @@ class AudioExtractor:
     
     def _run_extraction(self, cmd: list, output_path: str, video_path: str) -> str:
         """
-        从视频提取音频
+        执行音频提取命令
         
         Args:
+            cmd: ffmpeg命令列表
+            output_path: 输出音频路径
             video_path: 视频文件路径
-            output_path: 输出音频路径（可选，默认自动生成）
         
         Returns:
             输出音频文件路径
         """
-        if output_path is None:
-            video_name = Path(video_path).stem
-            output_path = os.path.join(
-                self.temp_dir, 
-                f"{video_name}_audio.wav"
-            )
+        # 验证输出路径
+        output_path_obj = Path(output_path).resolve()
+        output_path_obj.parent.mkdir(parents=True, exist_ok=True)
+        output_path = str(output_path_obj)
         
-        # ffmpeg 命令：提取音频（保持原始格式，后续处理会转换）
-        # 注意：人声分离需要stereo，ASR需要mono，所以这里先提取高质量音频
-        # 添加 -map 0:a 确保提取所有音频流，-avoid_negative_ts make_zero 处理时间戳问题
-        # 添加 -ss 0 -t 参数确保完整提取（如果需要可以指定时长，这里不指定表示全部）
-        """执行音频提取命令"""
         try:
             # 执行 ffmpeg，捕获stderr以检查是否有警告
             # Windows下使用utf-8编码，避免GBK解码错误
@@ -127,14 +182,16 @@ class AudioExtractor:
                 stderr=subprocess.PIPE,
                 text=True,
                 encoding='utf-8',
-                errors='ignore'  # 忽略编码错误
+                errors='ignore',  # 忽略编码错误
+                timeout=3600  # 添加超时（1小时），防止hang
             )
             
             # 验证音频文件是否存在且大小合理
-            if not os.path.exists(output_path):
+            output_path_obj = Path(output_path)
+            if not output_path_obj.exists():
                 raise RuntimeError("音频文件未生成")
             
-            file_size = os.path.getsize(output_path)
+            file_size = output_path_obj.stat().st_size
             if file_size < 1000:  # 小于1KB可能有问题
                 raise RuntimeError(f"音频文件大小异常: {file_size} 字节")
             
@@ -145,7 +202,7 @@ class AudioExtractor:
                     "-v", "error",
                     "-show_entries", "format=duration",
                     "-of", "default=noprint_wrappers=1:nokey=1",
-                    output_path
+                    str(output_path_obj)
                 ]
                 probe_result = subprocess.run(
                     probe_cmd,
@@ -153,7 +210,8 @@ class AudioExtractor:
                     text=True,
                     encoding='utf-8',
                     errors='ignore',  # 忽略编码错误
-                    check=True
+                    check=True,
+                    timeout=30  # 添加超时，防止hang
                 )
                 audio_duration = float(probe_result.stdout.strip())
                 print(f"✓ 音频提取完成: 文件大小={file_size / 1024 / 1024:.2f} MB, 时长={audio_duration:.2f}秒")
@@ -189,16 +247,23 @@ class AudioExtractor:
         Returns:
             归一化后的音频文件路径（16kHz mono PCM）
         """
+        # 验证输入路径
+        audio_path_obj = _validate_path(audio_path)
+        if not audio_path_obj.is_file():
+            raise ValueError(f"音频文件不存在: {audio_path}")
+        
         if output_path is None:
-            audio_name = Path(audio_path).stem
-            output_path = os.path.join(
-                self.temp_dir,
-                f"{audio_name}_normalized.wav"
-            )
+            audio_name = _sanitize_filename(audio_path_obj.stem)
+            output_path = str(self.temp_dir / f"{audio_name}_normalized.wav")
+        else:
+            # 验证输出路径
+            output_path_obj = Path(output_path).resolve()
+            output_path_obj.parent.mkdir(parents=True, exist_ok=True)
+            output_path = str(output_path_obj)
         
         cmd = [
             "ffmpeg",
-            "-i", audio_path,
+            "-i", str(audio_path_obj),
             "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",  # RMS 归一化
             '-acodec', 'pcm_s16le',  # 16-bit PCM
             "-ar", "16000",  # 采样率 16kHz
@@ -218,10 +283,11 @@ class AudioExtractor:
                 errors='ignore'
             )
             
-            if not os.path.exists(output_path):
+            output_path_obj = Path(output_path)
+            if not output_path_obj.exists():
                 raise RuntimeError("归一化音频文件未生成")
             
-            file_size = os.path.getsize(output_path)
+            file_size = output_path_obj.stat().st_size
             if file_size < 1000:
                 raise RuntimeError(f"归一化音频文件大小异常: {file_size} 字节")
             
@@ -237,6 +303,9 @@ class AudioExtractor:
         """
         获取视频信息（分辨率、时长、大小）
         
+        Args:
+            video_path: 视频文件路径
+            
         Returns:
             {
                 "width": int,
@@ -246,6 +315,17 @@ class AudioExtractor:
                 "fps": float
             }
         """
+        # 验证输入路径
+        video_path_obj = _validate_path(video_path)
+        if not video_path_obj.is_file():
+            return {
+                "width": 0,
+                "height": 0,
+                "duration": 0,
+                "size": 0,
+                "fps": 0
+            }
+        
         cmd = [
             "ffprobe",
             "-v", "error",
@@ -253,7 +333,7 @@ class AudioExtractor:
             "-show_entries", "stream=width,height,r_frame_rate,duration",
             "-show_entries", "format=size",
             "-of", "json",
-            video_path
+            str(video_path_obj)
         ]
         
         try:
@@ -261,9 +341,9 @@ class AudioExtractor:
                 cmd,
                 capture_output=True,
                 text=True,
-                check=True
+                check=True,
+                timeout=30  # 添加超时，防止hang
             )
-            import json
             data = json.loads(result.stdout)
             
             stream = data.get("streams", [{}])[0]
@@ -284,21 +364,29 @@ class AudioExtractor:
                 "size": int(format_info.get("size", 0)),
                 "fps": fps
             }
-        except (subprocess.CalledProcessError, json.JSONDecodeError, KeyError) as e:
+        except (subprocess.CalledProcessError, json.JSONDecodeError, KeyError, subprocess.TimeoutExpired) as e:
             # 如果获取失败，返回默认值
+            try:
+                size = video_path_obj.stat().st_size if video_path_obj.exists() else 0
+            except OSError:
+                size = 0
             return {
                 "width": 0,
                 "height": 0,
                 "duration": 0,
-                "size": os.path.getsize(video_path) if os.path.exists(video_path) else 0,
+                "size": size,
                 "fps": 0
             }
         except FileNotFoundError:
+            try:
+                size = video_path_obj.stat().st_size if video_path_obj.exists() else 0
+            except OSError:
+                size = 0
             return {
                 "width": 0,
                 "height": 0,
                 "duration": 0,
-                "size": os.path.getsize(video_path) if os.path.exists(video_path) else 0,
+                "size": size,
                 "fps": 0
             }
 

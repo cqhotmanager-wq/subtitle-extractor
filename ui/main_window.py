@@ -727,15 +727,22 @@ class MainWindow(QMainWindow):
             def __init__(self, video_path):
                 super().__init__()
                 self.video_path = video_path
+                # 复用extractor实例（如果存在）
+                self.extractor = None
             
             def run(self):
                 try:
                     from core.extractor import AudioExtractor
-                    extractor = AudioExtractor()
-                    video_info = extractor.get_video_info(self.video_path)
+                    # 复用extractor实例或创建新实例
+                    if self.extractor is None:
+                        self.extractor = AudioExtractor()
+                    video_info = self.extractor.get_video_info(self.video_path)
                     self.info_loaded.emit(video_info)
                 except Exception as e:
                     self.error_occurred.emit(str(e))
+                finally:
+                    # 清理引用
+                    self.extractor = None
         
         # 创建并启动加载线程
         self.video_info_loader = VideoInfoLoader(self.video_path)
@@ -802,8 +809,15 @@ class MainWindow(QMainWindow):
     def cancel_processing(self):
         """取消处理"""
         if self.worker and self.worker.isRunning():
-            self.worker.terminate()
-            self.worker.wait()
+            # 先请求停止，给线程机会清理资源
+            self.worker.requestInterruption()
+            # 等待线程结束（最多等待3秒）
+            if not self.worker.wait(3000):
+                # 如果等待超时，强制终止
+                self.worker.terminate()
+                self.worker.wait(1000)  # 再等待1秒确保终止
+            # 清理worker引用
+            self.worker = None
             self.log("处理已取消")
             self.start_btn.setEnabled(True)
             self.cancel_btn.setEnabled(False)
@@ -861,9 +875,19 @@ class MainWindow(QMainWindow):
     def load_subtitles_to_translate_tab(self, subtitle_path: str):
         """加载字幕到翻译选项卡"""
         try:
+            # 验证文件路径
+            subtitle_path_obj = Path(subtitle_path)
+            if not subtitle_path_obj.exists() or not subtitle_path_obj.is_file():
+                raise ValueError(f"字幕文件不存在或无效: {subtitle_path}")
+            
+            # 限制文件大小，防止DoS攻击（最大10MB）
+            file_size = subtitle_path_obj.stat().st_size
+            if file_size > 10 * 1024 * 1024:
+                raise ValueError(f"字幕文件过大 ({file_size / 1024 / 1024:.2f} MB)，最大支持10MB")
+            
             # 读取SRT文件
             subtitles = []
-            with open(subtitle_path, 'r', encoding='utf-8') as f:
+            with open(subtitle_path_obj, 'r', encoding='utf-8') as f:
                 content = f.read()
                 # 按空行分割
                 blocks = re.split(r'\n\s*\n', content.strip())
@@ -1300,13 +1324,15 @@ class MainWindow(QMainWindow):
             if hasattr(self, 'logger'):
                 self.logger.info("用户请求停止翻译")
             self.translator_worker.stop()
-            # 等待线程结束（最多等待2秒）
-            if not self.translator_worker.wait(2000):
+            # 等待线程结束（最多等待3秒）
+            if not self.translator_worker.wait(3000):
                 # 如果等待超时，强制终止线程
                 if hasattr(self, 'logger'):
-                    self.logger.warning("翻译线程未在2秒内停止，强制终止")
+                    self.logger.warning("翻译线程未在3秒内停止，强制终止")
                 self.translator_worker.terminate()
-                self.translator_worker.wait()
+                self.translator_worker.wait(1000)  # 再等待1秒确保终止
+            # 清理worker引用
+            self.translator_worker = None
             
             # 恢复按钮状态
             self.translate_btn_tab.setEnabled(True)
@@ -1385,9 +1411,14 @@ class MainWindow(QMainWindow):
             from core.subtitle import SubtitleItem
             import re
             
+            # 验证文件路径
+            output_path_obj = Path(self.output_path)
+            if not output_path_obj.exists() or not output_path_obj.is_file():
+                raise ValueError(f"字幕文件不存在: {self.output_path}")
+            
             # 读取SRT文件（简单解析）
             subtitles = []
-            with open(self.output_path, 'r', encoding='utf-8') as f:
+            with open(output_path_obj, 'r', encoding='utf-8') as f:
                 content = f.read()
                 # 按空行分割
                 blocks = re.split(r'\n\s*\n', content.strip())
