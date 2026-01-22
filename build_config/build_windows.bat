@@ -1,11 +1,12 @@
 @echo off
-REM PyInstaller build script for Windows
-REM subtitle-extractor Windows Build
+REM PyInstaller build script for Windows - Optimized for Fast Startup
+REM subtitle-extractor Windows Build (ONEDIR mode)
 
 setlocal enabledelayedexpansion
 
 echo ========================================
 echo subtitle-extractor Windows Build
+echo Optimized for Fast Startup (ONEDIR mode)
 echo ========================================
 echo.
 
@@ -38,10 +39,24 @@ set PROJECT_ROOT=%CD%
 REM Verify main.py exists
 if not exist "%PROJECT_ROOT%\main.py" (
     echo ERROR: main.py not found in %PROJECT_ROOT%
+    echo Current directory: %CD%
+    echo Expected location: %PROJECT_ROOT%\main.py
+    dir /b "%PROJECT_ROOT%" | findstr /i "main.py"
+    exit /b 1
+)
+
+REM Verify we're in the right directory
+echo Current working directory: %CD%
+echo Project root: %PROJECT_ROOT%
+if exist "%PROJECT_ROOT%\main.py" (
+    echo ✓ Found main.py
+) else (
+    echo ✗ main.py not found
     exit /b 1
 )
 
 echo Project root: %PROJECT_ROOT%
+echo Build mode: ONEDIR (faster startup)
 echo.
 
 REM Clean previous builds
@@ -54,6 +69,7 @@ echo.
 echo Building executable...
 echo Using spec file: %SPEC_FILE%
 echo Project root: %PROJECT_ROOT%
+echo Output directory: %BUILD_DIR%\subtitle-extractor
 echo.
 
 python -m PyInstaller ^
@@ -74,10 +90,14 @@ echo ========================================
 echo Build completed successfully!
 echo ========================================
 echo.
-echo Output: %BUILD_DIR%\subtitle-extractor.exe
+echo Output directory: %BUILD_DIR%\subtitle-extractor
+echo Executable: %BUILD_DIR%\subtitle-extractor\subtitle-extractor.exe
 echo.
 echo To test the executable, run:
-echo   %BUILD_DIR%\subtitle-extractor.exe
+echo   %BUILD_DIR%\subtitle-extractor\subtitle-extractor.exe
+echo.
+echo Note: The executable is in ONEDIR mode for faster startup.
+echo       All dependencies are in the same directory.
 echo.
 
 endlocal
